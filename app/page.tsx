@@ -269,8 +269,8 @@ export default function ModulosMayoresPage() {
       titulo: 'Inventarios y Bodegas',
       descripcion: 'Control de stock, entradas, salidas, costos ponderados y almacenes.',
       icono: '📦',
-      activo: false,
-      ruta: '/modulos/inventarios',
+      activo: true,
+      ruta: '/inventarios',
       color: 'border-gray-200 bg-gray-50/50 text-gray-400'
     },
     {
