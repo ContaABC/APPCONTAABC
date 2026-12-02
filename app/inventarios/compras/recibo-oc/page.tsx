@@ -797,7 +797,9 @@ export default function ReciboOcFacturaPage() {
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
-            onClick={() => router.push("/inventarios/compras/ordenes-pedidos")}
+            onClick={() => router.push("/inventarios/compras")}
+            title="Volver a Compras"
+            aria-label="Volver a Compras"
             className="inline-flex items-center justify-center p-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
           >
             <ArrowLeft className="w-4 h-4" />

@@ -171,7 +171,7 @@ export default function InventariosPrincipalPage() {
       descripcion:
         "Pedidos internos/externos, órdenes de compra, recepciones, pagos y notas.",
       etiqueta: "Abastecimiento",
-      ruta: "/inventarios/compras/ordenes-pedidos",
+      ruta: "/inventarios/compras",
       disponible: true,
       icon: ShoppingBag,
       colorBg: "bg-amber-50 dark:bg-amber-950/50",
