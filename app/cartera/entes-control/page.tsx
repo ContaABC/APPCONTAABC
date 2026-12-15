@@ -3,7 +3,7 @@
 export const dynamic = "force-dynamic";
 export const fetchCache = "force-no-store";
 
-import React, { useEffect, useState, useCallback, useMemo } from "react";
+import React, { Suspense, useEffect, useState, useCallback, useMemo } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
 import {
@@ -40,7 +40,7 @@ interface PlantillaInformeControl {
   id: string;
   nombre: string;
   tablas: TablaOrigen[];
-  campos: string[]; // claveSalida
+  campos: string[];
   creadaEn: string;
 }
 
@@ -284,7 +284,7 @@ function formatoValorCelda(val: any): string {
   return String(val);
 }
 
-export default function ConstructorInformesEntesControlPage() {
+function ConstructorInformesEntesControlContenido() {
   const router = useRouter();
   const searchParams = useSearchParams();
 
@@ -311,7 +311,6 @@ export default function ConstructorInformesEntesControlPage() {
   const [notasRaw, setNotasRaw] = useState<Array<Record<string, any>>>([]);
   const [cobrosRaw, setCobrosRaw] = useState<Array<Record<string, any>>>([]);
 
-  // Estado del constructor dinámico
   const [tablasSeleccionadas, setTablasSeleccionadas] = useState<TablaOrigen[]>([
     "facturas_emitidas",
     "detalle_facturas_emitidas",
@@ -331,7 +330,6 @@ export default function ConstructorInformesEntesControlPage() {
   ]);
   const [filtroTexto, setFiltroTexto] = useState<string>("");
 
-  // Plantillas guardadas
   const [nombrePlantilla, setNombrePlantilla] = useState<string>("");
   const [plantillas, setPlantillas] = useState<PlantillaInformeControl[]>([]);
   const [plantillaActivaId, setPlantillaActivaId] = useState<string>("");
@@ -354,7 +352,6 @@ export default function ConstructorInformesEntesControlPage() {
     setFechaHasta(pHasta && pHasta.trim() ? pHasta.trim() : hastaStr);
   }, [searchParams]);
 
-  // Cargar plantillas guardadas para la empresa
   useEffect(() => {
     if (typeof window === "undefined" || !empresaId) return;
     try {
@@ -370,7 +367,6 @@ export default function ConstructorInformesEntesControlPage() {
       // Ignorar
     }
 
-    // Plantilla inicial sugerida si aún no hay ninguna guardada
     setPlantillas([
       {
         id: "preset-facturas-items-notas",
@@ -534,7 +530,6 @@ export default function ConstructorInformesEntesControlPage() {
     return found ? found.nombre.toUpperCase() : "SUCURSAL";
   }, [sucursales, sucursalId]);
 
-  // Alternar tabla seleccionada y ajustar campos disponibles
   const toggleTabla = (tabla: TablaOrigen) => {
     setPlantillaActivaId("");
     setTablasSeleccionadas((prev) => {
@@ -614,7 +609,6 @@ export default function ConstructorInformesEntesControlPage() {
     }
   };
 
-  // Construcción dinámica de filas combinando las tablas seleccionadas
   const filasArmadas = useMemo(() => {
     const sucNum =
       sucursalId && Number(sucursalId) > 0 ? Number(sucursalId) : null;
@@ -1142,7 +1136,10 @@ export default function ConstructorInformesEntesControlPage() {
             <thead>
               <tr className="border-b border-zinc-200 dark:border-zinc-800 text-[10px] font-bold uppercase text-zinc-500 bg-zinc-50 dark:bg-zinc-800/50">
                 {columnasActivas.map((col) => (
-                  <th key={col.claveSalida} className="py-1.5 px-3 whitespace-nowrap">
+                  <th
+                    key={col.claveSalida}
+                    className="py-1.5 px-3 whitespace-nowrap"
+                  >
                     {col.etiqueta}
                   </th>
                 ))}
@@ -1182,5 +1179,19 @@ export default function ConstructorInformesEntesControlPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function ConstructorInformesEntesControlPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen flex items-center justify-center bg-zinc-50 dark:bg-zinc-950 text-zinc-500 text-sm">
+          Cargando Constructor de Informes Entes de Control...
+        </div>
+      }
+    >
+      <ConstructorInformesEntesControlContenido />
+    </Suspense>
   );
 }
