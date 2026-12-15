@@ -3,7 +3,7 @@
 export const dynamic = "force-dynamic";
 export const fetchCache = "force-no-store";
 
-import React, { useEffect, useState, useCallback, useMemo } from "react";
+import React, { Suspense, useEffect, useState, useCallback, useMemo } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
 import {
@@ -116,7 +116,7 @@ function estaEnRango(fechaIso: string, desde: string, hasta: string): boolean {
   return true;
 }
 
-export default function InformesVigenciasCarteraPage() {
+function InformesVigenciasCarteraContenido() {
   const router = useRouter();
   const searchParams = useSearchParams();
 
@@ -185,7 +185,6 @@ export default function InformesVigenciasCarteraPage() {
     "VENTA"
   );
 
-  // Selecciones interactivas inferiores
   const [mesSeleccionadoVentas, setMesSeleccionadoVentas] = useState<string>("");
   const [clienteSeleccionadoPagos, setClienteSeleccionadoPagos] =
     useState<string>("");
@@ -460,7 +459,6 @@ export default function InformesVigenciasCarteraPage() {
       .sort((a, b) => a.mes.localeCompare(b.mes));
   }, [facturasEnPeriodo, cobrosEnPeriodo, efectoNotasEnPeriodo]);
 
-  // Detalle al seleccionar un mes en Flujo de Ventas
   const detalleMesVentas = useMemo(() => {
     if (!mesSeleccionadoVentas) return [];
     return facturasEnPeriodo
@@ -540,7 +538,6 @@ export default function InformesVigenciasCarteraPage() {
     efectoNotasEnPeriodo,
   ]);
 
-  // Detalle al seleccionar un cliente en Flujo de Pagos
   const detalleClientePagos = useMemo(() => {
     if (!clienteSeleccionadoPagos) return null;
     const cli = recaudosPorClienteOrdenado.find(
@@ -575,7 +572,6 @@ export default function InformesVigenciasCarteraPage() {
     mapaFacturasValidas,
   ]);
 
-  // Detalle al seleccionar un mes en Flujo de Pagos
   const detalleMesPagos = useMemo(() => {
     if (!mesSeleccionadoPagos) return [];
     return cobrosEnPeriodo
@@ -593,7 +589,6 @@ export default function InformesVigenciasCarteraPage() {
       .sort((a, b) => b.montoAbono - a.montoAbono);
   }, [mesSeleccionadoPagos, cobrosEnPeriodo, mapaFacturasValidas]);
 
-  // Comparativo Vigencia Actual vs Anterior + Top clientes en ventas y recaudos
   const comparativoVigencias = useMemo(() => {
     const anioActual = fechaHasta
       ? Number(fechaHasta.slice(0, 4))
@@ -715,7 +710,6 @@ export default function InformesVigenciasCarteraPage() {
     );
   }, [facturasEnPeriodo, detalles, ordenTopItem]);
 
-  // Clientes que más compraron el artículo/ítem seleccionado
   const compradoresItemSeleccionado = useMemo(() => {
     if (!itemSeleccionadoKey) return null;
     const itemObj = topItems.find((i) => i.key === itemSeleccionadoKey);
@@ -802,7 +796,6 @@ export default function InformesVigenciasCarteraPage() {
         Total_Venta: it.totalVenta,
       }));
 
-      // Detalle activo según la pestaña y selección del momento
       let hojaDetalleActivo: Array<Record<string, any>> = [];
       let nombreHojaDetalle = "Detalle Consulta";
 
@@ -979,7 +972,6 @@ export default function InformesVigenciasCarteraPage() {
 
   return (
     <div className="max-w-7xl mx-auto px-4 py-6 space-y-5 text-xs">
-      {/* ENCABEZADO */}
       <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 px-5 py-3.5 rounded-2xl shadow-sm flex flex-col xl:flex-row justify-between items-start xl:items-center gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <button
@@ -1055,7 +1047,6 @@ export default function InformesVigenciasCarteraPage() {
         </div>
       )}
 
-      {/* FILTROS */}
       <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-4 rounded-2xl shadow-sm space-y-3">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
           <div className="md:col-span-3">
@@ -1227,7 +1218,6 @@ export default function InformesVigenciasCarteraPage() {
         </div>
       </div>
 
-      {/* RESUMEN DEL PERIODO */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-3 rounded-2xl">
           <div className="text-[10px] font-bold uppercase text-zinc-500">
@@ -1262,7 +1252,6 @@ export default function InformesVigenciasCarteraPage() {
         </div>
       </div>
 
-      {/* 1. FLUJO DE VENTAS (POR MES) + DETALLE AL SELECCIONAR UN MES */}
       {tipoInforme === "FLUJO_VENTAS" && (
         <div className="space-y-4">
           <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-sm overflow-hidden">
@@ -1388,7 +1377,6 @@ export default function InformesVigenciasCarteraPage() {
         </div>
       )}
 
-      {/* 2. FLUJO DE PAGOS (ORDEN % RECAUDO) + DETALLE POR CLIENTE O POR MES */}
       {tipoInforme === "FLUJO_PAGOS" && (
         <div className="space-y-4">
           <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-sm overflow-hidden">
@@ -1620,7 +1608,6 @@ export default function InformesVigenciasCarteraPage() {
         </div>
       )}
 
-      {/* 3. VIGENCIA ACTUAL VS ANTERIOR + MAYORES VENTAS Y RECAUDOS POR CLIENTE */}
       {tipoInforme === "COMPARATIVO_VIGENCIAS" && (
         <div className="space-y-4">
           <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-sm overflow-hidden">
@@ -1791,7 +1778,6 @@ export default function InformesVigenciasCarteraPage() {
         </div>
       )}
 
-      {/* 4. ARTÍCULOS / ÍTEMS TOP + CLIENTES QUE MÁS COMPRARON EL ÍTEM */}
       {tipoInforme === "TOP_ITEMS" && (
         <div className="space-y-4">
           <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-sm overflow-hidden">
@@ -1947,5 +1933,19 @@ export default function InformesVigenciasCarteraPage() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function InformesVigenciasCarteraPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen flex items-center justify-center bg-zinc-50 dark:bg-zinc-950 text-zinc-500 text-sm">
+          Cargando TX Informes y Flujos...
+        </div>
+      }
+    >
+      <InformesVigenciasCarteraContenido />
+    </Suspense>
   );
 }
