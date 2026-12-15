@@ -203,9 +203,9 @@ const CATALOGO_TABLAS: Array<{
       },
       {
         tabla: "cobros_facturas_emitidas",
-        campo: "medio_pago",
-        etiqueta: "Medio Pago",
-        claveSalida: "cobro.medio_pago",
+        campo: "metodo_pago",
+        etiqueta: "Método de Pago",
+        claveSalida: "cobro.metodo_pago",
       },
       {
         tabla: "cobros_facturas_emitidas",
@@ -634,8 +634,8 @@ function ConstructorInformesEntesControlContenido() {
         "factura.fecha_vencimiento": toFechaIso(fac.fecha_vencimiento),
         "factura.cliente_nit": fac.cliente_nit || "",
         "factura.cliente_nombre": fac.cliente_nombre || "",
-        "factura.subtotal": fac.subtotal ?? "",
-        "factura.total_iva": fac.total_iva ?? "",
+        "factura.subtotal": fac.subtotal ?? fac.valor_neto ?? "",
+        "factura.total_iva": fac.total_iva ?? fac.iva ?? 0,
         "factura.total_factura": fac.total_factura ?? 0,
         "factura.estado_factura": fac.estado_factura || "",
       };
@@ -675,7 +675,7 @@ function ConstructorInformesEntesControlContenido() {
         cobrosFac.length > 0
           ? cobrosFac.map((c) => ({
               "cobro.fecha_cobro": toFechaIso(c.fecha_cobro),
-              "cobro.medio_pago": c.medio_pago || "",
+              "cobro.metodo_pago": c.metodo_pago || c.medio_pago || "",
               "cobro.monto_abono": c.monto_abono ?? 0,
             }))
           : [{}];

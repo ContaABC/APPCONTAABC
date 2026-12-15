@@ -3,7 +3,7 @@
 export const dynamic = "force-dynamic";
 export const fetchCache = "force-no-store";
 
-import React, { useEffect, useState, useCallback, useMemo } from "react";
+import React, { Suspense, useEffect, useState, useCallback, useMemo } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
 import {
@@ -121,7 +121,7 @@ function etiquetaTramo(tramo: TramoEdadCartera): string {
   }
 }
 
-export default function SaldosPorClientePage() {
+function SaldosPorClienteContenido() {
   const router = useRouter();
   const searchParams = useSearchParams();
 
@@ -1206,5 +1206,19 @@ export default function SaldosPorClientePage() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function SaldosPorClientePage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen flex items-center justify-center bg-zinc-50 dark:bg-zinc-950 text-zinc-500 text-sm">
+          Cargando TX Saldos por Cliente y Consolidados...
+        </div>
+      }
+    >
+      <SaldosPorClienteContenido />
+    </Suspense>
   );
 }
