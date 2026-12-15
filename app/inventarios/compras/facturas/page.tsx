@@ -1648,4 +1648,4 @@ export default function FacturasComprasPage() {
       </div>
     </div>
   );
-}
+}   

@@ -296,8 +296,8 @@ export default function ModulosMayoresPage() {
       titulo: 'Cartera y Cobranza',
       descripcion: 'Gestión de cuentas por cobrar, edades de cartera y recaudo.',
       icono: '💳',
-      activo: false,
-      ruta: '/modulos/cartera',
+      activo: true,
+      ruta: '/cartera',
       color: 'border-gray-200 bg-gray-50/50 text-gray-400'
     }
   ];

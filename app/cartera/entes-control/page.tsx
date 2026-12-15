@@ -1,0 +1,1186 @@
+"use client";
+
+export const dynamic = "force-dynamic";
+export const fetchCache = "force-no-store";
+
+import React, { useEffect, useState, useCallback, useMemo } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { supabase } from "@/lib/supabaseClient";
+import {
+  ArrowLeft,
+  Building2,
+  MapPin,
+  UserCheck,
+  ShieldCheck,
+  Download,
+  Search,
+  Calendar,
+  Save,
+  Trash2,
+  FolderOpen,
+  Layers,
+  Columns,
+} from "lucide-react";
+import { consultarConstructorEntesControl } from "../actions";
+
+type TablaOrigen =
+  | "facturas_emitidas"
+  | "detalle_facturas_emitidas"
+  | "notas_facturas_emitidas"
+  | "cobros_facturas_emitidas";
+
+interface CampoDefinicion {
+  tabla: TablaOrigen;
+  campo: string;
+  etiqueta: string;
+  claveSalida: string;
+}
+
+interface PlantillaInformeControl {
+  id: string;
+  nombre: string;
+  tablas: TablaOrigen[];
+  campos: string[]; // claveSalida
+  creadaEn: string;
+}
+
+interface EmpresaOption {
+  id: number;
+  nombre: string;
+}
+
+interface SucursalOption {
+  id: number;
+  empresa_id: number;
+  nombre: string;
+}
+
+const CATALOGO_TABLAS: Array<{
+  id: TablaOrigen;
+  titulo: string;
+  descripcion: string;
+  campos: CampoDefinicion[];
+}> = [
+  {
+    id: "facturas_emitidas",
+    titulo: "Facturas Emitidas (facturas_emitidas)",
+    descripcion: "Encabezado de facturas, terceros, fechas, totales y estado.",
+    campos: [
+      {
+        tabla: "facturas_emitidas",
+        campo: "numero_factura",
+        etiqueta: "N° Factura",
+        claveSalida: "factura.numero_factura",
+      },
+      {
+        tabla: "facturas_emitidas",
+        campo: "fecha_emision",
+        etiqueta: "Fecha Emisión",
+        claveSalida: "factura.fecha_emision",
+      },
+      {
+        tabla: "facturas_emitidas",
+        campo: "fecha_vencimiento",
+        etiqueta: "Fecha Vencimiento",
+        claveSalida: "factura.fecha_vencimiento",
+      },
+      {
+        tabla: "facturas_emitidas",
+        campo: "cliente_nit",
+        etiqueta: "NIT Cliente",
+        claveSalida: "factura.cliente_nit",
+      },
+      {
+        tabla: "facturas_emitidas",
+        campo: "cliente_nombre",
+        etiqueta: "Nombre / Razón Social",
+        claveSalida: "factura.cliente_nombre",
+      },
+      {
+        tabla: "facturas_emitidas",
+        campo: "subtotal",
+        etiqueta: "Subtotal",
+        claveSalida: "factura.subtotal",
+      },
+      {
+        tabla: "facturas_emitidas",
+        campo: "total_iva",
+        etiqueta: "Total IVA",
+        claveSalida: "factura.total_iva",
+      },
+      {
+        tabla: "facturas_emitidas",
+        campo: "total_factura",
+        etiqueta: "Total Factura",
+        claveSalida: "factura.total_factura",
+      },
+      {
+        tabla: "facturas_emitidas",
+        campo: "estado_factura",
+        etiqueta: "Estado Factura",
+        claveSalida: "factura.estado_factura",
+      },
+    ],
+  },
+  {
+    id: "detalle_facturas_emitidas",
+    titulo: "Detalle Ítems / Artículos (detalle_facturas_emitidas)",
+    descripcion: "Líneas de artículos o servicios facturados por factura.",
+    campos: [
+      {
+        tabla: "detalle_facturas_emitidas",
+        campo: "codigo_ref",
+        etiqueta: "Código / Ref. Ítem",
+        claveSalida: "detalle.codigo_ref",
+      },
+      {
+        tabla: "detalle_facturas_emitidas",
+        campo: "nombre_item",
+        etiqueta: "Artículo / Ítem",
+        claveSalida: "detalle.nombre_item",
+      },
+      {
+        tabla: "detalle_facturas_emitidas",
+        campo: "cantidad",
+        etiqueta: "Cantidad",
+        claveSalida: "detalle.cantidad",
+      },
+      {
+        tabla: "detalle_facturas_emitidas",
+        campo: "valor_unitario",
+        etiqueta: "Valor Unitario",
+        claveSalida: "detalle.valor_unitario",
+      },
+      {
+        tabla: "detalle_facturas_emitidas",
+        campo: "total",
+        etiqueta: "Total Ítem",
+        claveSalida: "detalle.total",
+      },
+    ],
+  },
+  {
+    id: "notas_facturas_emitidas",
+    titulo: "Notas Crédito / Débito (notas_facturas_emitidas)",
+    descripcion: "Notas asociadas a las facturas emitidas.",
+    campos: [
+      {
+        tabla: "notas_facturas_emitidas",
+        campo: "numero_nota",
+        etiqueta: "N° Nota",
+        claveSalida: "nota.numero_nota",
+      },
+      {
+        tabla: "notas_facturas_emitidas",
+        campo: "fecha_emision",
+        etiqueta: "Fecha Nota",
+        claveSalida: "nota.fecha_emision",
+      },
+      {
+        tabla: "notas_facturas_emitidas",
+        campo: "tipo_nota",
+        etiqueta: "Tipo Nota",
+        claveSalida: "nota.tipo_nota",
+      },
+      {
+        tabla: "notas_facturas_emitidas",
+        campo: "total_nota",
+        etiqueta: "Valor Nota",
+        claveSalida: "nota.total_nota",
+      },
+    ],
+  },
+  {
+    id: "cobros_facturas_emitidas",
+    titulo: "Cobros / Recaudos (cobros_facturas_emitidas)",
+    descripcion: "Pagos y abonos registrados sobre las facturas.",
+    campos: [
+      {
+        tabla: "cobros_facturas_emitidas",
+        campo: "fecha_cobro",
+        etiqueta: "Fecha Cobro",
+        claveSalida: "cobro.fecha_cobro",
+      },
+      {
+        tabla: "cobros_facturas_emitidas",
+        campo: "medio_pago",
+        etiqueta: "Medio Pago",
+        claveSalida: "cobro.medio_pago",
+      },
+      {
+        tabla: "cobros_facturas_emitidas",
+        campo: "monto_abono",
+        etiqueta: "Monto Abono",
+        claveSalida: "cobro.monto_abono",
+      },
+    ],
+  },
+];
+
+const TODOS_LOS_CAMPOS: CampoDefinicion[] = CATALOGO_TABLAS.flatMap(
+  (t) => t.campos
+);
+
+function obtenerUsuarioIdLocal(): string | null {
+  if (typeof window === "undefined") return null;
+  for (const clave of ["usuario_id", "user_id", "uid"]) {
+    const val = localStorage.getItem(clave);
+    if (val && val.trim()) return val.trim();
+  }
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (!k) continue;
+    if (k.includes("auth-token") || k.includes("supabase")) {
+      try {
+        const raw = localStorage.getItem(k);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        const idEncontrado =
+          parsed?.user?.id ||
+          parsed?.currentSession?.user?.id ||
+          parsed?.session?.user?.id ||
+          null;
+        if (idEncontrado && typeof idEncontrado === "string") {
+          return idEncontrado;
+        }
+      } catch {
+        // Ignorar
+      }
+    }
+  }
+  return null;
+}
+
+function toFechaIso(val?: string | null): string {
+  if (!val) return "";
+  const str = String(val).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
+    return str.slice(0, 10);
+  }
+  const matchLatam = str.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+  if (matchLatam) {
+    return `${matchLatam[3]}-${matchLatam[2]}-${matchLatam[1]}`;
+  }
+  return str.slice(0, 10);
+}
+
+function estaEnRango(fechaIso: string, desde: string, hasta: string): boolean {
+  const f = toFechaIso(fechaIso);
+  if (!f) return false;
+  const d = toFechaIso(desde);
+  const h = toFechaIso(hasta);
+  if (d && f < d) return false;
+  if (h && f > h) return false;
+  return true;
+}
+
+function formatoValorCelda(val: any): string {
+  if (val === null || val === undefined || val === "") return "—";
+  if (typeof val === "number") {
+    return new Intl.NumberFormat("es-CO", {
+      maximumFractionDigits: 2,
+    }).format(val);
+  }
+  return String(val);
+}
+
+export default function ConstructorInformesEntesControlPage() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+
+  const [mounted, setMounted] = useState(false);
+  const [cargandoContexto, setCargandoContexto] = useState(true);
+  const [cargandoDatos, setCargandoDatos] = useState(false);
+  const [exportando, setExportando] = useState(false);
+  const [errorMensaje, setErrorMensaje] = useState<string>("");
+  const [avisoPlantilla, setAvisoPlantilla] = useState<string>("");
+
+  const [usuarioNombre, setUsuarioNombre] = useState("USUARIO ACTIVO");
+  const [tipoUsuario, setTipoUsuario] = useState("OPERADOR");
+
+  const [empresaId, setEmpresaId] = useState<string>("");
+  const [sucursalId, setSucursalId] = useState<string>("");
+  const [fechaDesde, setFechaDesde] = useState<string>("");
+  const [fechaHasta, setFechaHasta] = useState<string>("");
+
+  const [empresas, setEmpresas] = useState<EmpresaOption[]>([]);
+  const [sucursales, setSucursales] = useState<SucursalOption[]>([]);
+
+  const [facturasRaw, setFacturasRaw] = useState<Array<Record<string, any>>>([]);
+  const [detallesRaw, setDetallesRaw] = useState<Array<Record<string, any>>>([]);
+  const [notasRaw, setNotasRaw] = useState<Array<Record<string, any>>>([]);
+  const [cobrosRaw, setCobrosRaw] = useState<Array<Record<string, any>>>([]);
+
+  // Estado del constructor dinámico
+  const [tablasSeleccionadas, setTablasSeleccionadas] = useState<TablaOrigen[]>([
+    "facturas_emitidas",
+    "detalle_facturas_emitidas",
+    "notas_facturas_emitidas",
+  ]);
+  const [camposSeleccionados, setCamposSeleccionados] = useState<string[]>([
+    "factura.numero_factura",
+    "factura.fecha_emision",
+    "factura.cliente_nit",
+    "factura.cliente_nombre",
+    "detalle.codigo_ref",
+    "detalle.nombre_item",
+    "detalle.cantidad",
+    "detalle.total",
+    "nota.tipo_nota",
+    "nota.total_nota",
+  ]);
+  const [filtroTexto, setFiltroTexto] = useState<string>("");
+
+  // Plantillas guardadas
+  const [nombrePlantilla, setNombrePlantilla] = useState<string>("");
+  const [plantillas, setPlantillas] = useState<PlantillaInformeControl[]>([]);
+  const [plantillaActivaId, setPlantillaActivaId] = useState<string>("");
+
+  const claveStoragePlantillas = useMemo(
+    () => `tx_crt_03_plantillas_emp_${empresaId || "global"}`,
+    [empresaId]
+  );
+
+  useEffect(() => {
+    setMounted(true);
+    const hoy = new Date();
+    const hastaStr = hoy.toISOString().slice(0, 10);
+    const desdeStr = `${hoy.getFullYear()}-01-01`;
+
+    const pDesde = searchParams.get("fechaDesde");
+    const pHasta =
+      searchParams.get("fechaHasta") || searchParams.get("fechaCorte");
+    setFechaDesde(pDesde && pDesde.trim() ? pDesde.trim() : desdeStr);
+    setFechaHasta(pHasta && pHasta.trim() ? pHasta.trim() : hastaStr);
+  }, [searchParams]);
+
+  // Cargar plantillas guardadas para la empresa
+  useEffect(() => {
+    if (typeof window === "undefined" || !empresaId) return;
+    try {
+      const raw = localStorage.getItem(claveStoragePlantillas);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          setPlantillas(parsed);
+          return;
+        }
+      }
+    } catch {
+      // Ignorar
+    }
+
+    // Plantilla inicial sugerida si aún no hay ninguna guardada
+    setPlantillas([
+      {
+        id: "preset-facturas-items-notas",
+        nombre: "Facturas + Artículos/Ítems + Notas",
+        tablas: [
+          "facturas_emitidas",
+          "detalle_facturas_emitidas",
+          "notas_facturas_emitidas",
+        ],
+        campos: [
+          "factura.numero_factura",
+          "factura.fecha_emision",
+          "factura.cliente_nit",
+          "factura.cliente_nombre",
+          "detalle.codigo_ref",
+          "detalle.nombre_item",
+          "detalle.cantidad",
+          "detalle.total",
+          "nota.tipo_nota",
+          "nota.total_nota",
+        ],
+        creadaEn: new Date().toISOString().slice(0, 10),
+      },
+    ]);
+  }, [claveStoragePlantillas, empresaId]);
+
+  const cargarDatos = useCallback(async (empStr: string) => {
+    if (!empStr) return;
+    setCargandoDatos(true);
+    setErrorMensaje("");
+    try {
+      const res = await consultarConstructorEntesControl({
+        empresaId: Number(empStr),
+      });
+      if (!res.success) {
+        setErrorMensaje(res.error || "Error consultando tablas.");
+        return;
+      }
+      setFacturasRaw(res.facturas);
+      setDetallesRaw(res.detalles);
+      setNotasRaw(res.notas);
+      setCobrosRaw(res.cobros);
+    } finally {
+      setCargandoDatos(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    async function init() {
+      let uid: string | null = null;
+      let emailRespaldo: string | null = null;
+
+      try {
+        const { data } = await supabase.auth.getUser();
+        if (data?.user?.id) {
+          uid = data.user.id;
+          emailRespaldo = data.user.email || null;
+        }
+      } catch {
+        // Respaldo local
+      }
+
+      if (!uid) uid = obtenerUsuarioIdLocal();
+      if (!uid) {
+        router.replace("/login");
+        return;
+      }
+
+      const { data: perfil } = await supabase
+        .from("usuarios_perfiles")
+        .select(
+          "nombres, apellidos, email, tipo_usuario, empresa_activa, sucursal_activa"
+        )
+        .eq("id", uid)
+        .maybeSingle();
+
+      const nombreCompleto =
+        [perfil?.nombres, perfil?.apellidos].filter(Boolean).join(" ").trim() ||
+        perfil?.email ||
+        emailRespaldo ||
+        "USUARIO ACTIVO";
+      setUsuarioNombre(nombreCompleto.toUpperCase());
+      setTipoUsuario((perfil?.tipo_usuario || "OPERADOR").toUpperCase());
+
+      const empParam = searchParams.get("empresaId");
+      const sucParam = searchParams.get("sucursalId");
+
+      const empResuelta =
+        empParam ||
+        perfil?.empresa_activa ||
+        (typeof window !== "undefined"
+          ? window.localStorage.getItem("empresa_activa")
+          : null) ||
+        "1";
+
+      const sucResuelta =
+        sucParam !== null
+          ? sucParam
+          : perfil?.sucursal_activa ||
+            (typeof window !== "undefined"
+              ? window.localStorage.getItem("sucursal_activa")
+              : null) ||
+            "";
+
+      const [empList, sucList] = await Promise.all([
+        supabase.from("empresas").select("*").order("id", { ascending: true }),
+        supabase.from("sucursales").select("*").order("id", { ascending: true }),
+      ]);
+
+      setEmpresas(
+        (empList.data || []).map((e: any) => ({
+          id: Number(e.id),
+          nombre:
+            String(e.razon_social || "").trim() ||
+            String(e.nombre_comercial || "").trim() ||
+            String(e.nombre || "").trim() ||
+            `Empresa #${e.id}`,
+        }))
+      );
+
+      setSucursales(
+        (sucList.data || []).map((s: any) => ({
+          id: Number(s.id),
+          empresa_id: Number(s.empresa_id),
+          nombre: String(
+            s.nombre || s.nombre_sucursal || s.descripcion || `Sucursal #${s.id}`
+          ).trim(),
+        }))
+      );
+
+      setEmpresaId(String(empResuelta));
+      setSucursalId(String(sucResuelta));
+      setCargandoContexto(false);
+
+      await cargarDatos(String(empResuelta));
+    }
+    init();
+  }, [router, searchParams, cargarDatos]);
+
+  const empresaNombre = useMemo(() => {
+    const found = empresas.find((e) => String(e.id) === String(empresaId));
+    if (found) return found.nombre.toUpperCase();
+    const localEmp =
+      typeof window !== "undefined"
+        ? window.localStorage.getItem("empresa_activa_nombre")
+        : null;
+    return (localEmp || "EMPRESA ACTIVA").toUpperCase();
+  }, [empresas, empresaId]);
+
+  const sucursalesEmpresa = useMemo(
+    () =>
+      sucursales.filter(
+        (s) => !empresaId || String(s.empresa_id) === String(empresaId)
+      ),
+    [sucursales, empresaId]
+  );
+
+  const sucursalNombre = useMemo(() => {
+    if (!sucursalId) return "TODAS LAS SUCURSALES";
+    const found = sucursales.find((s) => String(s.id) === String(sucursalId));
+    return found ? found.nombre.toUpperCase() : "SUCURSAL";
+  }, [sucursales, sucursalId]);
+
+  // Alternar tabla seleccionada y ajustar campos disponibles
+  const toggleTabla = (tabla: TablaOrigen) => {
+    setPlantillaActivaId("");
+    setTablasSeleccionadas((prev) => {
+      const existe = prev.includes(tabla);
+      if (existe) {
+        if (prev.length === 1 && tabla === "facturas_emitidas") return prev;
+        const next = prev.filter((t) => t !== tabla);
+        setCamposSeleccionados((cPrev) =>
+          cPrev.filter((key) => !key.startsWith(`${tabla.split("_")[0]}.`))
+        );
+        return next;
+      } else {
+        const next = [...prev, tabla];
+        const prefijo =
+          tabla === "facturas_emitidas"
+            ? "factura."
+            : tabla === "detalle_facturas_emitidas"
+            ? "detalle."
+            : tabla === "notas_facturas_emitidas"
+            ? "nota."
+            : "cobro.";
+        const nuevosCampos = TODOS_LOS_CAMPOS.filter((c) =>
+          c.claveSalida.startsWith(prefijo)
+        ).map((c) => c.claveSalida);
+        setCamposSeleccionados((cPrev) =>
+          Array.from(new Set([...cPrev, ...nuevosCampos]))
+        );
+        return next;
+      }
+    });
+  };
+
+  const toggleCampo = (claveSalida: string) => {
+    setPlantillaActivaId("");
+    setCamposSeleccionados((prev) =>
+      prev.includes(claveSalida)
+        ? prev.filter((k) => k !== claveSalida)
+        : [...prev, claveSalida]
+    );
+  };
+
+  const guardarPlantillaActual = () => {
+    const titulo =
+      nombrePlantilla.trim() || `Informe Control (${plantillas.length + 1})`;
+    const nueva: PlantillaInformeControl = {
+      id: `plantilla-${Date.now()}`,
+      nombre: titulo,
+      tablas: [...tablasSeleccionadas],
+      campos: [...camposSeleccionados],
+      creadaEn: new Date().toISOString().slice(0, 10),
+    };
+    const actualizadas = [nueva, ...plantillas];
+    setPlantillas(actualizadas);
+    setPlantillaActivaId(nueva.id);
+    setNombrePlantilla("");
+    if (typeof window !== "undefined") {
+      localStorage.setItem(claveStoragePlantillas, JSON.stringify(actualizadas));
+    }
+    setAvisoPlantilla(`Plantilla "${titulo}" guardada para próximas consultas.`);
+    setTimeout(() => setAvisoPlantilla(""), 3500);
+  };
+
+  const aplicarPlantilla = (p: PlantillaInformeControl) => {
+    setPlantillaActivaId(p.id);
+    setTablasSeleccionadas(p.tablas);
+    setCamposSeleccionados(p.campos);
+    setAvisoPlantilla(`Plantilla "${p.nombre}" cargada.`);
+    setTimeout(() => setAvisoPlantilla(""), 2500);
+  };
+
+  const eliminarPlantilla = (id: string) => {
+    const filtradas = plantillas.filter((p) => p.id !== id);
+    setPlantillas(filtradas);
+    if (plantillaActivaId === id) setPlantillaActivaId("");
+    if (typeof window !== "undefined") {
+      localStorage.setItem(claveStoragePlantillas, JSON.stringify(filtradas));
+    }
+  };
+
+  // Construcción dinámica de filas combinando las tablas seleccionadas
+  const filasArmadas = useMemo(() => {
+    const sucNum =
+      sucursalId && Number(sucursalId) > 0 ? Number(sucursalId) : null;
+
+    const facturasFiltradas = facturasRaw.filter((f) => {
+      if (sucNum && Number(f.sucursal_id) !== sucNum) return false;
+      const fechaFac = toFechaIso(f.fecha_emision);
+      if (!estaEnRango(fechaFac, fechaDesde, fechaHasta)) return false;
+      return true;
+    });
+
+    const usaDetalle = tablasSeleccionadas.includes("detalle_facturas_emitidas");
+    const usaNotas = tablasSeleccionadas.includes("notas_facturas_emitidas");
+    const usaCobros = tablasSeleccionadas.includes("cobros_facturas_emitidas");
+
+    const filasResultantes: Array<Record<string, any>> = [];
+
+    for (const fac of facturasFiltradas) {
+      const fId = String(fac.id);
+      const baseFac: Record<string, any> = {
+        "factura.numero_factura": fac.numero_factura || fac.id,
+        "factura.fecha_emision": toFechaIso(fac.fecha_emision),
+        "factura.fecha_vencimiento": toFechaIso(fac.fecha_vencimiento),
+        "factura.cliente_nit": fac.cliente_nit || "",
+        "factura.cliente_nombre": fac.cliente_nombre || "",
+        "factura.subtotal": fac.subtotal ?? "",
+        "factura.total_iva": fac.total_iva ?? "",
+        "factura.total_factura": fac.total_factura ?? 0,
+        "factura.estado_factura": fac.estado_factura || "",
+      };
+
+      const detsFac = usaDetalle
+        ? detallesRaw.filter((d) => String(d.factura_id) === fId)
+        : [];
+      const notasFac = usaNotas
+        ? notasRaw.filter((n) => String(n.factura_emitida_id) === fId)
+        : [];
+      const cobrosFac = usaCobros
+        ? cobrosRaw.filter((c) => String(c.factura_emitida_id) === fId)
+        : [];
+
+      const filasDet =
+        detsFac.length > 0
+          ? detsFac.map((d) => ({
+              "detalle.codigo_ref": d.codigo_ref || "",
+              "detalle.nombre_item": d.nombre_item || "",
+              "detalle.cantidad": d.cantidad ?? 0,
+              "detalle.valor_unitario": d.valor_unitario ?? "",
+              "detalle.total": d.total ?? 0,
+            }))
+          : [{}];
+
+      const filasNot =
+        notasFac.length > 0
+          ? notasFac.map((n) => ({
+              "nota.numero_nota": n.numero_nota || n.id,
+              "nota.fecha_emision": toFechaIso(n.fecha_emision),
+              "nota.tipo_nota": n.tipo_nota || "",
+              "nota.total_nota": n.total_nota ?? 0,
+            }))
+          : [{}];
+
+      const filasCob =
+        cobrosFac.length > 0
+          ? cobrosFac.map((c) => ({
+              "cobro.fecha_cobro": toFechaIso(c.fecha_cobro),
+              "cobro.medio_pago": c.medio_pago || "",
+              "cobro.monto_abono": c.monto_abono ?? 0,
+            }))
+          : [{}];
+
+      for (const fd of filasDet) {
+        for (const fn of filasNot) {
+          for (const fc of filasCob) {
+            filasResultantes.push({
+              ...baseFac,
+              ...fd,
+              ...fn,
+              ...fc,
+            });
+          }
+        }
+      }
+    }
+
+    const q = filtroTexto.trim().toLowerCase();
+    if (!q) return filasResultantes;
+
+    return filasResultantes.filter((row) =>
+      Object.values(row).some((val) =>
+        String(val ?? "")
+          .toLowerCase()
+          .includes(q)
+      )
+    );
+  }, [
+    facturasRaw,
+    detallesRaw,
+    notasRaw,
+    cobrosRaw,
+    sucursalId,
+    fechaDesde,
+    fechaHasta,
+    tablasSeleccionadas,
+    filtroTexto,
+  ]);
+
+  const columnasActivas = useMemo(() => {
+    return TODOS_LOS_CAMPOS.filter((c) =>
+      camposSeleccionados.includes(c.claveSalida)
+    );
+  }, [camposSeleccionados]);
+
+  const handleExportarExcel = async () => {
+    if (!mounted || exportando) return;
+    setExportando(true);
+    try {
+      const datosExport = filasArmadas.map((fila) => {
+        const obj: Record<string, any> = {};
+        for (const col of columnasActivas) {
+          obj[col.etiqueta] = fila[col.claveSalida] ?? "";
+        }
+        return obj;
+      });
+
+      const archivoBase = `informe_control_${fechaDesde || "inicio"}_${
+        fechaHasta || "fin"
+      }`;
+
+      try {
+        const XLSX = await import("xlsx");
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(
+          wb,
+          XLSX.utils.json_to_sheet(
+            datosExport.length > 0 ? datosExport : [{ Sin_Datos: "—" }]
+          ),
+          "Informe Control"
+        );
+        XLSX.writeFile(wb, `${archivoBase}.xlsx`);
+      } catch {
+        const headers =
+          datosExport.length > 0 ? Object.keys(datosExport[0]) : ["Sin_Datos"];
+        const lines = [
+          headers.join(";"),
+          ...datosExport.map((row) =>
+            headers
+              .map((h) => {
+                const val = String((row as any)[h] ?? "").replace(/"/g, '""');
+                return `"${val}"`;
+              })
+              .join(";")
+          ),
+        ];
+        const blob = new Blob(["\uFEFF" + lines.join("\n")], {
+          type: "text/csv;charset=utf-8;",
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${archivoBase}.csv`;
+        a.click();
+        URL.revokeObjectURL(url);
+      }
+    } finally {
+      setExportando(false);
+    }
+  };
+
+  if (cargandoContexto) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-zinc-50 dark:bg-zinc-950 text-zinc-500 text-sm">
+        Cargando Constructor de Informes Entes de Control...
+      </div>
+    );
+  }
+
+  return (
+    <div className="max-w-7xl mx-auto px-4 py-6 space-y-5 text-xs">
+      {/* ENCABEZADO */}
+      <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 px-5 py-3.5 rounded-2xl shadow-sm flex flex-col xl:flex-row justify-between items-start xl:items-center gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={() => router.push("/cartera")}
+            title="Volver a Cartera y Cobranza"
+            aria-label="Volver a Cartera y Cobranza"
+            className="inline-flex items-center justify-center p-2.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition cursor-pointer shrink-0"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="p-2.5 rounded-xl bg-slate-800 text-white shadow-sm shrink-0">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h1 className="text-base font-extrabold text-zinc-900 dark:text-zinc-100 leading-tight">
+                  3. Constructor de Informes Entes de Control
+                </h1>
+                <span className="text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 px-2.5 py-0.5 rounded-full border border-slate-300 dark:border-slate-700 whitespace-nowrap">
+                  TX-CRT-03
+                </span>
+              </div>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
+                Combina tablas, selecciona campos y guarda plantillas reutilizables para entes de control.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap xl:flex-nowrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleExportarExcel}
+            disabled={!mounted || exportando}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-50"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{exportando ? "Exportando..." : "Exportar Excel"}</span>
+          </button>
+
+          <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs whitespace-nowrap">
+            <span className="inline-flex items-center gap-1.5 font-bold text-indigo-600 dark:text-indigo-400">
+              <Building2 className="w-3.5 h-3.5 shrink-0" />
+              {empresaNombre}
+            </span>
+            <span className="text-zinc-300 dark:text-zinc-600">|</span>
+            <span className="inline-flex items-center gap-1.5 font-medium text-zinc-600 dark:text-zinc-300">
+              <MapPin className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+              {sucursalNombre}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs whitespace-nowrap">
+            <UserCheck className="w-4 h-4 text-blue-600 shrink-0" />
+            <div className="leading-tight">
+              <p className="font-bold text-zinc-800 dark:text-zinc-200">
+                {usuarioNombre}
+              </p>
+              <span className="text-[10px] font-bold uppercase text-blue-600 dark:text-blue-400">
+                {tipoUsuario}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {errorMensaje && (
+        <div className="bg-rose-50 border border-rose-200 text-rose-800 px-4 py-2.5 rounded-2xl font-semibold">
+          {errorMensaje}
+        </div>
+      )}
+
+      {avisoPlantilla && (
+        <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-2.5 rounded-2xl font-semibold">
+          {avisoPlantilla}
+        </div>
+      )}
+
+      {/* PERIODO, EMPRESA, SUCURSAL Y BÚSQUEDA */}
+      <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-4 rounded-2xl shadow-sm grid grid-cols-1 md:grid-cols-12 gap-3">
+        <div className="md:col-span-3">
+          <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
+            Empresa
+          </label>
+          <select
+            value={empresaId}
+            onChange={(e) => {
+              const val = e.target.value;
+              setEmpresaId(val);
+              setSucursalId("");
+              if (val) cargarDatos(val);
+            }}
+            className="w-full px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-bold cursor-pointer"
+          >
+            {empresas.map((emp) => (
+              <option
+                key={emp.id}
+                value={emp.id}
+                className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+              >
+                {emp.nombre}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="md:col-span-2">
+          <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
+            Sucursal
+          </label>
+          <select
+            value={sucursalId}
+            onChange={(e) => setSucursalId(e.target.value)}
+            className="w-full px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-semibold cursor-pointer"
+          >
+            <option
+              value=""
+              className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+            >
+              Todas
+            </option>
+            {sucursalesEmpresa.map((s) => (
+              <option
+                key={s.id}
+                value={s.id}
+                className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+              >
+                {s.nombre}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="md:col-span-2">
+          <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
+            Fecha Desde *
+          </label>
+          <div className="relative">
+            <Calendar className="w-3.5 h-3.5 text-zinc-400 left-2.5 top-1/2 -translate-y-1/2 absolute pointer-events-none" />
+            <input
+              type="date"
+              value={fechaDesde}
+              onChange={(e) => setFechaDesde(e.target.value)}
+              className="w-full pl-8 pr-2 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-mono font-bold"
+            />
+          </div>
+        </div>
+
+        <div className="md:col-span-2">
+          <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
+            Fecha Hasta *
+          </label>
+          <div className="relative">
+            <Calendar className="w-3.5 h-3.5 text-zinc-400 left-2.5 top-1/2 -translate-y-1/2 absolute pointer-events-none" />
+            <input
+              type="date"
+              value={fechaHasta}
+              onChange={(e) => setFechaHasta(e.target.value)}
+              className="w-full pl-8 pr-2 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-mono font-bold"
+            />
+          </div>
+        </div>
+
+        <div className="md:col-span-3">
+          <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
+            Filtro rápido en resultado
+          </label>
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-zinc-500 left-3 top-1/2 -translate-y-1/2 absolute pointer-events-none" />
+            <input
+              type="text"
+              value={filtroTexto}
+              onChange={(e) => setFiltroTexto(e.target.value)}
+              placeholder="NIT, cliente, ítem, nota..."
+              className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-zinc-300 dark:border-zinc-600 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-semibold"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* CONSTRUCTOR: TABLAS, CAMPOS Y PLANTILLAS GUARDADAS */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        {/* 1. TABLAS */}
+        <div className="lg:col-span-4 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-4 rounded-2xl shadow-sm space-y-2.5">
+          <div className="flex items-center gap-1.5 font-extrabold text-zinc-800 dark:text-zinc-100">
+            <Layers className="w-4 h-4 text-indigo-600" />
+            <span>1. Tablas a Combinar</span>
+          </div>
+          <div className="space-y-2">
+            {CATALOGO_TABLAS.map((t) => {
+              const activa = tablasSeleccionadas.includes(t.id);
+              return (
+                <label
+                  key={t.id}
+                  className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition ${
+                    activa
+                      ? "bg-indigo-50/70 dark:bg-indigo-950/30 border-indigo-300 dark:border-indigo-700"
+                      : "bg-zinc-50 dark:bg-zinc-800/50 border-zinc-200 dark:border-zinc-700"
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={activa}
+                    onChange={() => toggleTabla(t.id)}
+                    className="mt-0.5 cursor-pointer"
+                  />
+                  <div>
+                    <div className="font-bold text-zinc-900 dark:text-zinc-100">
+                      {t.titulo}
+                    </div>
+                    <div className="text-[11px] text-zinc-500">
+                      {t.descripcion}
+                    </div>
+                  </div>
+                </label>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 2. CAMPOS */}
+        <div className="lg:col-span-5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-4 rounded-2xl shadow-sm space-y-2.5">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5 font-extrabold text-zinc-800 dark:text-zinc-100">
+              <Columns className="w-4 h-4 text-emerald-600" />
+              <span>2. Campos del Informe ({columnasActivas.length})</span>
+            </div>
+          </div>
+
+          <div className="space-y-3 max-h-64 overflow-y-auto pr-1">
+            {CATALOGO_TABLAS.filter((t) =>
+              tablasSeleccionadas.includes(t.id)
+            ).map((t) => (
+              <div key={t.id} className="space-y-1">
+                <div className="text-[10px] font-bold uppercase text-zinc-500">
+                  {t.id}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {t.campos.map((c) => {
+                    const marcado = camposSeleccionados.includes(c.claveSalida);
+                    return (
+                      <button
+                        key={c.claveSalida}
+                        type="button"
+                        onClick={() => toggleCampo(c.claveSalida)}
+                        className={`px-2.5 py-1 rounded-lg font-semibold border cursor-pointer transition ${
+                          marcado
+                            ? "bg-emerald-600 text-white border-emerald-600"
+                            : "bg-zinc-50 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 border-zinc-200 dark:border-zinc-700"
+                        }`}
+                      >
+                        {c.etiqueta}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* 3. PLANTILLAS GUARDADAS */}
+        <div className="lg:col-span-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-4 rounded-2xl shadow-sm space-y-2.5">
+          <div className="flex items-center gap-1.5 font-extrabold text-zinc-800 dark:text-zinc-100">
+            <FolderOpen className="w-4 h-4 text-amber-600" />
+            <span>3. Plantillas Guardadas</span>
+          </div>
+
+          <div className="flex gap-1.5">
+            <input
+              type="text"
+              value={nombrePlantilla}
+              onChange={(e) => setNombrePlantilla(e.target.value)}
+              placeholder="Nombre de plantilla..."
+              className="flex-1 px-2.5 py-1.5 rounded-xl border border-zinc-300 dark:border-zinc-600 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100"
+            />
+            <button
+              type="button"
+              onClick={guardarPlantillaActual}
+              title="Guardar plantilla actual"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer shrink-0"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>Guardar</span>
+            </button>
+          </div>
+
+          <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+            {plantillas.length === 0 ? (
+              <div className="text-zinc-400 text-center py-4">
+                Sin plantillas guardadas.
+              </div>
+            ) : (
+              plantillas.map((p) => {
+                const activa = plantillaActivaId === p.id;
+                return (
+                  <div
+                    key={p.id}
+                    className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border ${
+                      activa
+                        ? "bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-700"
+                        : "bg-zinc-50 dark:bg-zinc-800/50 border-zinc-200 dark:border-zinc-700"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => aplicarPlantilla(p)}
+                      className="text-left font-bold text-zinc-800 dark:text-zinc-100 truncate flex-1 cursor-pointer"
+                    >
+                      {p.nombre}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => eliminarPlantilla(p.id)}
+                      title="Eliminar plantilla"
+                      className="text-rose-600 hover:text-rose-800 p-1 cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* TABLA DINÁMICA RESULTANTE */}
+      <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-sm overflow-hidden">
+        <div className="px-4 py-2.5 border-b border-zinc-100 dark:border-zinc-800 flex items-center justify-between font-bold text-zinc-800 dark:text-zinc-200">
+          <span>
+            Resultado del Informe ({cargandoDatos ? "..." : filasArmadas.length}{" "}
+            registros · {columnasActivas.length} columnas)
+          </span>
+          <span className="text-[11px] font-mono text-zinc-500">
+            Periodo: {fechaDesde || "—"} a {fechaHasta || "—"}
+          </span>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-zinc-200 dark:border-zinc-800 text-[10px] font-bold uppercase text-zinc-500 bg-zinc-50 dark:bg-zinc-800/50">
+                {columnasActivas.map((col) => (
+                  <th key={col.claveSalida} className="py-1.5 px-3 whitespace-nowrap">
+                    {col.etiqueta}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
+              {filasArmadas.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={Math.max(1, columnasActivas.length)}
+                    className="py-6 px-3 text-center text-zinc-400"
+                  >
+                    {cargandoDatos
+                      ? "Construyendo informe..."
+                      : "No hay registros para la combinación de tablas y periodo seleccionado."}
+                  </td>
+                </tr>
+              ) : (
+                filasArmadas.map((fila, idx) => (
+                  <tr
+                    key={idx}
+                    className="hover:bg-zinc-50 dark:hover:bg-zinc-800/30"
+                  >
+                    {columnasActivas.map((col) => (
+                      <td
+                        key={col.claveSalida}
+                        className="py-1.5 px-3 font-mono whitespace-nowrap"
+                      >
+                        {formatoValorCelda(fila[col.claveSalida])}
+                      </td>
+                    ))}
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
