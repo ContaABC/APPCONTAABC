@@ -1343,11 +1343,11 @@ export interface EvaluacionCartera {
   debeBloquearse: boolean;          // >= 90% (cerca, igual o mayor)
 }
 
-export function evaluarCarteraTercero(params: {
+export async function evaluarCarteraTercero(params: {
   saldoActual: number | string | null | undefined;
   limiteDeuda: number | string | null | undefined;
   umbralAlertaPorcentaje?: number; // Por defecto 90%
-}): EvaluacionCartera {
+}) {
   const saldoActual = Math.max(0, Number(params.saldoActual ?? 0) || 0);
   const limiteRaw = Number(params.limiteDeuda);
   const tieneLimite =

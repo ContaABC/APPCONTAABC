@@ -16,7 +16,6 @@ import {
   Search,
   Calendar,
   FileText,
-  ArrowUpRight,
   RotateCcw,
 } from "lucide-react";
 import {
@@ -29,6 +28,8 @@ import {
 
 const SIN_FLECHAS_NUM =
   "[appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none";
+
+const UMBRAL_ALERTA_PORCENTAJE = 90; // Cerca del límite (>= 90%), igual o mayor (>= 100%)
 
 type FiltroTramo = "TODOS" | TramoEdadCartera;
 
@@ -43,10 +44,25 @@ interface SucursalOption {
   nombre: string;
 }
 
+interface TerceroCarteraInfo {
+  id: number;
+  numero_identificacion: string;
+  razon_social: string;
+  limite_deuda: number | null;
+  bloqueo_cartera: boolean;
+  es_cliente?: boolean;
+  es_proveedor?: boolean;
+}
+
 interface ClienteConsolidado {
   clienteKey: string;
   clienteNit: string;
   clienteNombre: string;
+  terceroId: number | null;
+  limiteDeuda: number | null;
+  porcentajeCumplido: number | null;
+  bloqueoCartera: boolean;
+  puedeBloquear: boolean;
   facturasCount: number;
   valorOriginal: number;
   efectoNotas: number;
@@ -66,6 +82,10 @@ interface DetalleFacturaModalData {
   items: Array<Record<string, unknown>>;
   cobros: Array<Record<string, unknown>>;
   notas: Array<Record<string, unknown>>;
+}
+
+function normalizarDigitos(val: string | null | undefined): string {
+  return String(val ?? "").replace(/[^0-9]/g, "");
 }
 
 function obtenerUsuarioIdLocal(): string | null {
@@ -104,6 +124,11 @@ function formatoMoneda(val: number): string {
     currency: "COP",
     maximumFractionDigits: 0,
   }).format(Number(val || 0));
+}
+
+function formatoPorcentaje(pct: number | null): string {
+  if (pct === null || !Number.isFinite(pct)) return "—";
+  return `${pct.toFixed(1)}%`;
 }
 
 function etiquetaTramo(tramo: TramoEdadCartera): string {
@@ -147,6 +172,9 @@ function SaldosPorClienteContenido() {
   const [cargandoContexto, setCargandoContexto] = useState(true);
   const [cargandoSaldos, setCargandoSaldos] = useState(false);
   const [exportando, setExportando] = useState(false);
+  const [guardandoBloqueoId, setGuardandoBloqueoId] = useState<number | null>(
+    null
+  );
 
   const [usuarioNombre, setUsuarioNombre] = useState("USUARIO ACTIVO");
   const [tipoUsuario, setTipoUsuario] = useState("OPERADOR");
@@ -157,6 +185,7 @@ function SaldosPorClienteContenido() {
 
   const [empresas, setEmpresas] = useState<EmpresaOption[]>([]);
   const [sucursales, setSucursales] = useState<SucursalOption[]>([]);
+  const [tercerosInfo, setTercerosInfo] = useState<TerceroCarteraInfo[]>([]);
   const [facturasCorte, setFacturasCorte] = useState<FacturaCarteraCorte[]>([]);
   const [moraPorFactura, setMoraPorFactura] = useState<Record<string, number>>(
     {}
@@ -192,11 +221,48 @@ function SaldosPorClienteContenido() {
     const cliParam = searchParams.get("cliente");
     if (nitParam) {
       setBusqueda(nitParam);
-      setClienteFiltroKey(nitParam.replace(/[^0-9]/g, ""));
+      setClienteFiltroKey(normalizarDigitos(nitParam));
+      setModoVista("FACTURAS");
     } else if (cliParam) {
       setBusqueda(cliParam);
     }
   }, [searchParams]);
+
+  const cargarTercerosCartera = useCallback(async (empStr: string) => {
+    if (!empStr) {
+      setTercerosInfo([]);
+      return;
+    }
+    const { data, error } = await supabase
+      .from("terceros")
+      .select(
+        "id, numero_identificacion, razon_social, limite_deuda, bloqueo_cartera, es_cliente, es_proveedor"
+      )
+      .eq("empresa_id", Number(empStr));
+
+    if (error) {
+      console.error("Error cargando límites y bloqueo de cartera:", error);
+      setTercerosInfo([]);
+      return;
+    }
+
+    setTercerosInfo(
+      (data || []).map((t: any) => ({
+        id: Number(t.id),
+        numero_identificacion: String(t.numero_identificacion || "").trim(),
+        razon_social: String(t.razon_social || "").trim(),
+        limite_deuda:
+          t.limite_deuda !== null &&
+          t.limite_deuda !== undefined &&
+          Number.isFinite(Number(t.limite_deuda))
+            ? Number(t.limite_deuda)
+            : null,
+        bloqueo_cartera: Boolean(t.bloqueo_cartera),
+        es_cliente: Boolean(t.es_cliente),
+        es_proveedor: Boolean(t.es_proveedor),
+      }))
+    );
+  }, []);
 
   const ejecutarConsultaSaldos = useCallback(
     async (empStr: string, sucStr: string, corteStr: string) => {
@@ -217,6 +283,7 @@ function SaldosPorClienteContenido() {
             sucursalId: sucNum,
             fechaCorte: corteStr || null,
           }),
+          cargarTercerosCartera(empStr),
         ]);
 
         if (res.success) {
@@ -234,7 +301,7 @@ function SaldosPorClienteContenido() {
         setCargandoSaldos(false);
       }
     },
-    []
+    [cargarTercerosCartera]
   );
 
   useEffect(() => {
@@ -392,6 +459,17 @@ function SaldosPorClienteContenido() {
     return found ? found.nombre.toUpperCase() : "SUCURSAL";
   }, [sucursales, sucursalId]);
 
+  const mapaTercerosPorNit = useMemo(() => {
+    const map = new Map<string, TerceroCarteraInfo>();
+    for (const t of tercerosInfo) {
+      const key = normalizarDigitos(t.numero_identificacion);
+      if (key && !map.has(key)) {
+        map.set(key, t);
+      }
+    }
+    return map;
+  }, [tercerosInfo]);
+
   const facturasConMora = useMemo(() => {
     return facturasCorte.map((f) => {
       const claveMatch = obtenerClaveMoraFactura(f, moraPorFactura);
@@ -409,12 +487,13 @@ function SaldosPorClienteContenido() {
 
   const facturasFiltradas = useMemo(() => {
     const q = busqueda.trim().toLowerCase();
-    const qDigits = busqueda.replace(/[^0-9]/g, "");
+    const qDigits = normalizarDigitos(busqueda);
     const minVal = saldoMinimo.trim() !== "" ? Number(saldoMinimo) : null;
 
     return facturasConMora.filter((f) => {
       if (soloConSaldo && f.totalAdeudado <= 0) return false;
-      if (clienteFiltroKey && f.clienteKey !== clienteFiltroKey) return false;
+      if (clienteFiltroKey && normalizarDigitos(f.clienteKey) !== clienteFiltroKey)
+        return false;
       if (tramoFiltro !== "TODOS" && f.tramo !== tramoFiltro) return false;
       if (
         minVal !== null &&
@@ -429,7 +508,7 @@ function SaldosPorClienteContenido() {
         const matchNit =
           f.clienteNit.toLowerCase().includes(q) ||
           (qDigits.length > 0 &&
-            f.clienteNit.replace(/[^0-9]/g, "").includes(qDigits));
+            normalizarDigitos(f.clienteNit).includes(qDigits));
         if (!matchDoc && !matchNom && !matchNit) return false;
       }
       return true;
@@ -447,12 +526,25 @@ function SaldosPorClienteContenido() {
     const mapa = new Map<string, ClienteConsolidado>();
 
     for (const f of facturasFiltradas) {
-      let item = mapa.get(f.clienteKey);
+      const nitDigitos = normalizarDigitos(f.clienteNit || f.clienteKey);
+      const key = nitDigitos || f.clienteKey;
+      let item = mapa.get(key);
       if (!item) {
+        const terceroMatch = mapaTercerosPorNit.get(nitDigitos);
+        const limiteVal =
+          terceroMatch?.limite_deuda && terceroMatch.limite_deuda > 0
+            ? terceroMatch.limite_deuda
+            : null;
+
         item = {
-          clienteKey: f.clienteKey,
+          clienteKey: key,
           clienteNit: f.clienteNit,
           clienteNombre: f.clienteNombre,
+          terceroId: terceroMatch?.id ?? null,
+          limiteDeuda: limiteVal,
+          porcentajeCumplido: null,
+          bloqueoCartera: Boolean(terceroMatch?.bloqueo_cartera),
+          puedeBloquear: false,
           facturasCount: 0,
           valorOriginal: 0,
           efectoNotas: 0,
@@ -467,7 +559,7 @@ function SaldosPorClienteContenido() {
           mas180: 0,
           maxDiasMora: 0,
         };
-        mapa.set(f.clienteKey, item);
+        mapa.set(key, item);
       }
 
       item.facturasCount += 1;
@@ -510,13 +602,25 @@ function SaldosPorClienteContenido() {
       }
     }
 
-    return Array.from(mapa.values()).sort(
-      (a, b) => b.saldoTotal - a.saldoTotal
-    );
-  }, [facturasFiltradas]);
+    const lista = Array.from(mapa.values()).map((c) => {
+      if (c.limiteDeuda && c.limiteDeuda > 0) {
+        const pct = Number(((c.saldoTotal / c.limiteDeuda) * 100).toFixed(1));
+        const puedeBloquear =
+          pct >= UMBRAL_ALERTA_PORCENTAJE || c.saldoTotal >= c.limiteDeuda;
+        return {
+          ...c,
+          porcentajeCumplido: pct,
+          puedeBloquear,
+        };
+      }
+      return c;
+    });
+
+    return lista.sort((a, b) => b.saldoTotal - a.saldoTotal);
+  }, [facturasFiltradas, mapaTercerosPorNit]);
 
   const consolidadoGeneral = useMemo(() => {
-    return facturasFiltradas.reduce(
+    const base = facturasFiltradas.reduce(
       (acc, f) => {
         acc.valorOriginal += f.valorOriginal;
         acc.efectoNotas += f.efectoNotas;
@@ -559,7 +663,59 @@ function SaldosPorClienteContenido() {
         mas180: 0,
       }
     );
-  }, [facturasFiltradas]);
+
+    const limiteConsolidado = clientesConsolidados.reduce(
+      (sum, c) => sum + (c.limiteDeuda || 0),
+      0
+    );
+    const porcentajeCumplido =
+      limiteConsolidado > 0
+        ? Number(((base.saldoTotal / limiteConsolidado) * 100).toFixed(1))
+        : null;
+
+    return {
+      ...base,
+      limiteConsolidado,
+      porcentajeCumplido,
+    };
+  }, [facturasFiltradas, clientesConsolidados]);
+
+  const handleToggleBloqueoFila = async (
+    cliente: ClienteConsolidado,
+    checked: boolean
+  ) => {
+    if (!cliente.terceroId || !cliente.puedeBloquear) return;
+    setGuardandoBloqueoId(cliente.terceroId);
+
+    setTercerosInfo((prev) =>
+      prev.map((t) =>
+        t.id === cliente.terceroId ? { ...t, bloqueo_cartera: checked } : t
+      )
+    );
+
+    try {
+      const { error } = await supabase
+        .from("terceros")
+        .update({ bloqueo_cartera: checked })
+        .eq("id", cliente.terceroId);
+
+      if (error) {
+        console.error("Error al actualizar bloqueo_cartera:", error);
+        setTercerosInfo((prev) =>
+          prev.map((t) =>
+            t.id === cliente.terceroId
+              ? { ...t, bloqueo_cartera: !checked }
+              : t
+          )
+        );
+      }
+    } finally {
+      setGuardandoBloqueoId(null);
+    }
+  };
+
+  // Mostrar facturas solo cuando se selecciona un cliente/tercero en la tabla
+  const mostrarFacturas = Boolean(clienteFiltroKey);
 
   const handleVerDetalleFactura = async (fac: FacturaCarteraCorte) => {
     setFacturaDetalle(fac);
@@ -586,6 +742,9 @@ function SaldosPorClienteContenido() {
         NIT: c.clienteNit,
         Cliente: c.clienteNombre,
         Facturas: c.facturasCount,
+        Limite_Deuda: c.limiteDeuda ?? 0,
+        Porcentaje_Cumplido: c.porcentajeCumplido ?? 0,
+        Bloqueo_Cartera: c.bloqueoCartera ? "SI" : "NO",
         Valor_Original: c.valorOriginal,
         Efecto_Notas: c.efectoNotas,
         Abonos_Corte: c.abonosCorte,
@@ -624,19 +783,13 @@ function SaldosPorClienteContenido() {
         const XLSX = await import("xlsx");
         const wb = XLSX.utils.book_new();
 
-        if (modoVista === "CONSOLIDADO") {
+        if (!mostrarFacturas) {
           const wsConsolidado = XLSX.utils.json_to_sheet(
             filasConsolidado.length > 0
               ? filasConsolidado
               : [{ Sin_Datos: "No hay registros consolidados" }]
           );
-          const wsFacturas = XLSX.utils.json_to_sheet(
-            filasDesgloseFacturas.length > 0
-              ? filasDesgloseFacturas
-              : [{ Sin_Datos: "No hay facturas en el desglose" }]
-          );
           XLSX.utils.book_append_sheet(wb, wsConsolidado, "Consolidado Cliente");
-          XLSX.utils.book_append_sheet(wb, wsFacturas, "Desglose Facturas");
         } else {
           const wsFacturas = XLSX.utils.json_to_sheet(
             filasDesgloseFacturas.length > 0
@@ -676,12 +829,8 @@ function SaldosPorClienteContenido() {
           URL.revokeObjectURL(url);
         };
 
-        if (modoVista === "CONSOLIDADO") {
+        if (!mostrarFacturas) {
           descargarCsv(`${archivoBase}_consolidado.csv`, filasConsolidado);
-          descargarCsv(
-            `${archivoBase}_desglose_facturas.csv`,
-            filasDesgloseFacturas
-          );
         } else {
           descargarCsv(`${archivoBase}.csv`, filasDesgloseFacturas);
         }
@@ -728,7 +877,7 @@ function SaldosPorClienteContenido() {
                 </span>
               </div>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                Saldos adeudados a fecha de corte, vencimiento por factura y exportación a Excel.
+                Saldos adeudados a fecha de corte, límite de deuda, % cumplido y control de bloqueo.
               </p>
             </div>
           </div>
@@ -785,6 +934,7 @@ function SaldosPorClienteContenido() {
                 setEmpresaId(val);
                 setSucursalId("");
                 setClienteFiltroKey("");
+                setModoVista("CONSOLIDADO");
                 setFacturaDetalle(null);
                 if (val) ejecutarConsultaSaldos(val, "", fechaCorte);
               }}
@@ -884,7 +1034,7 @@ function SaldosPorClienteContenido() {
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
           <div className="md:col-span-5">
             <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
-              Buscar Cliente (NIT / Nombre) o Factura
+              Buscar Cliente / Proveedor
             </label>
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-zinc-400 left-3 top-1/2 -translate-y-1/2 absolute pointer-events-none" />
@@ -892,7 +1042,7 @@ function SaldosPorClienteContenido() {
                 type="text"
                 value={busqueda}
                 onChange={(e) => setBusqueda(e.target.value)}
-                placeholder="NIT, nombre de cliente o número de factura..."
+                placeholder="NIT o nombre de cliente / proveedor..."
                 className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-semibold"
               />
             </div>
@@ -923,57 +1073,48 @@ function SaldosPorClienteContenido() {
               <span>Solo saldo &gt; 0</span>
             </label>
 
-            <div className="flex items-center gap-1.5">
-              {clienteFiltroKey && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setClienteFiltroKey("");
-                    setBusqueda("");
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-amber-200 bg-amber-50 text-amber-800 font-bold cursor-pointer"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  <span>Quitar filtro cliente</span>
-                </button>
-              )}
-
+            {clienteFiltroKey && (
               <button
                 type="button"
-                onClick={() => setModoVista("CONSOLIDADO")}
-                className={`px-3 py-1 rounded-xl font-bold border cursor-pointer ${
-                  modoVista === "CONSOLIDADO"
-                    ? "bg-indigo-600 text-white border-indigo-600"
-                    : "bg-zinc-50 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 border-zinc-200 dark:border-zinc-700"
-                }`}
+                onClick={() => {
+                  setClienteFiltroKey("");
+                  setModoVista("CONSOLIDADO");
+                  setFacturaDetalle(null);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-amber-200 bg-amber-50 text-amber-800 font-bold cursor-pointer"
               >
-                Consolidado Cliente
+                <RotateCcw className="w-3 h-3" />
+                <span>Volver a Consolidado</span>
               </button>
-
-              <button
-                type="button"
-                onClick={() => setModoVista("FACTURAS")}
-                className={`px-3 py-1 rounded-xl font-bold border cursor-pointer ${
-                  modoVista === "FACTURAS"
-                    ? "bg-indigo-600 text-white border-indigo-600"
-                    : "bg-zinc-50 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 border-zinc-200 dark:border-zinc-700"
-                }`}
-              >
-                Vencimiento Facturas
-              </button>
-            </div>
+            )}
           </div>
         </div>
       </div>
 
       {/* RESUMEN CONSOLIDADO A FECHA DE CORTE */}
-      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-2">
+      <div className="grid grid-cols-2 md:grid-cols-5 lg:grid-cols-10 gap-2">
         <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-3 rounded-2xl">
           <div className="text-[10px] font-bold uppercase text-zinc-500">
-            Saldo Consolidado
+            Saldo
           </div>
           <div className="text-sm font-extrabold font-mono text-indigo-600 mt-0.5">
             {formatoMoneda(consolidadoGeneral.saldoTotal)}
+          </div>
+        </div>
+        <div className="bg-white dark:bg-zinc-900 border border-indigo-200 dark:border-indigo-800/60 p-3 rounded-2xl">
+          <div className="text-[10px] font-bold uppercase text-indigo-700 dark:text-indigo-400">
+            Límite Deuda
+          </div>
+          <div className="text-sm font-extrabold font-mono text-indigo-700 dark:text-indigo-300 mt-0.5">
+            {formatoMoneda(consolidadoGeneral.limiteConsolidado)}
+          </div>
+        </div>
+        <div className="bg-white dark:bg-zinc-900 border border-indigo-200 dark:border-indigo-800/60 p-3 rounded-2xl">
+          <div className="text-[10px] font-bold uppercase text-indigo-700 dark:text-indigo-400">
+            % Cumplido
+          </div>
+          <div className="text-sm font-extrabold font-mono text-indigo-700 dark:text-indigo-300 mt-0.5">
+            {formatoPorcentaje(consolidadoGeneral.porcentajeCumplido)}
           </div>
         </div>
         <div className="bg-white dark:bg-zinc-900 border border-amber-200 dark:border-amber-800/60 p-3 rounded-2xl">
@@ -1034,15 +1175,15 @@ function SaldosPorClienteContenido() {
         </div>
       </div>
 
-      {/* TABLA PRINCIPAL */}
+      {/* TABLA PRINCIPAL: CONSOLIDADO (CLICK PARA VER FACTURAS + CHECKBOX BLOQUEO) */}
       <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-sm overflow-hidden">
         <div className="px-4 py-2.5 border-b border-zinc-100 dark:border-zinc-800 flex items-center justify-between font-bold text-zinc-800 dark:text-zinc-200">
           <span>
-            {modoVista === "CONSOLIDADO"
-              ? `Saldos Adeudados por Cliente (${
+            {!mostrarFacturas
+              ? `Saldos Consolidados (${
                   cargandoSaldos ? "..." : clientesConsolidados.length
                 })`
-              : `Análisis de Vencimiento por Factura (${
+              : `Facturas del Tercero Seleccionado (${
                   cargandoSaldos ? "..." : facturasFiltradas.length
                 })`}
           </span>
@@ -1052,12 +1193,13 @@ function SaldosPorClienteContenido() {
         </div>
 
         <div className="overflow-x-auto">
-          {modoVista === "CONSOLIDADO" ? (
+          {!mostrarFacturas ? (
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-zinc-200 dark:border-zinc-800 text-[10px] font-bold uppercase text-zinc-500 bg-zinc-50 dark:bg-zinc-800/50">
-                  <th className="py-1.5 px-3">Cliente</th>
-                  <th className="py-1.5 px-3 text-right">Fact.</th>
+                  <th className="py-1.5 px-3">Tercero</th>
+                  <th className="py-1.5 px-3 text-right">Límite Deuda</th>
+                  <th className="py-1.5 px-3 text-right">% Cumplido</th>
                   <th className="py-1.5 px-3 text-right">Por Vencer</th>
                   <th className="py-1.5 px-3 text-right">1-30d</th>
                   <th className="py-1.5 px-3 text-right">31-60d</th>
@@ -1066,26 +1208,31 @@ function SaldosPorClienteContenido() {
                   <th className="py-1.5 px-3 text-right">&gt;180d</th>
                   <th className="py-1.5 px-3 text-right">Mora</th>
                   <th className="py-1.5 px-3 text-right">Saldo Corte</th>
-                  <th className="py-1.5 px-3 text-center">Facturas</th>
+                  <th className="py-1.5 px-3 text-center">Bloquear</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
                 {clientesConsolidados.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={11}
+                      colSpan={12}
                       className="py-6 px-3 text-center text-zinc-400"
                     >
                       {cargandoSaldos
                         ? "Consultando saldos a la fecha de corte..."
-                        : "No hay saldos de clientes para los filtros seleccionados."}
+                        : "No hay saldos consolidados para los filtros seleccionados."}
                     </td>
                   </tr>
                 ) : (
                   clientesConsolidados.map((c) => (
                     <tr
                       key={c.clienteKey}
-                      className="hover:bg-zinc-50/70 dark:hover:bg-zinc-800/30"
+                      onClick={() => {
+                        setClienteFiltroKey(c.clienteKey);
+                        setModoVista("FACTURAS");
+                      }}
+                      title="Clic en la fila para ver sus facturas"
+                      className="hover:bg-zinc-50/70 dark:hover:bg-zinc-800/30 cursor-pointer"
                     >
                       <td className="py-1.5 px-3 font-semibold">
                         <span className="font-mono text-zinc-500 mr-2">
@@ -1094,7 +1241,21 @@ function SaldosPorClienteContenido() {
                         <span>{c.clienteNombre}</span>
                       </td>
                       <td className="py-1.5 px-3 text-right font-mono">
-                        {c.facturasCount}
+                        {c.limiteDeuda !== null
+                          ? formatoMoneda(c.limiteDeuda)
+                          : "—"}
+                      </td>
+                      <td className="py-1.5 px-3 text-right font-mono font-bold">
+                        <span
+                          className={
+                            c.porcentajeCumplido !== null &&
+                            c.porcentajeCumplido >= UMBRAL_ALERTA_PORCENTAJE
+                              ? "text-red-600"
+                              : "text-zinc-700 dark:text-zinc-300"
+                          }
+                        >
+                          {formatoPorcentaje(c.porcentajeCumplido)}
+                        </span>
                       </td>
                       <td className="py-1.5 px-3 text-right font-mono">
                         {formatoMoneda(c.porVencer)}
@@ -1120,18 +1281,29 @@ function SaldosPorClienteContenido() {
                       <td className="py-1.5 px-3 text-right font-mono font-bold text-indigo-600">
                         {formatoMoneda(c.saldoTotal)}
                       </td>
-                      <td className="py-1.5 px-3 text-center">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setClienteFiltroKey(c.clienteKey);
-                            setModoVista("FACTURAS");
-                          }}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-indigo-200 text-indigo-700 hover:bg-indigo-50 font-bold cursor-pointer"
-                        >
-                          <span>Ver</span>
-                          <ArrowUpRight className="w-3 h-3" />
-                        </button>
+                      <td
+                        className="py-1.5 px-3 text-center"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={c.bloqueoCartera}
+                          disabled={
+                            !c.puedeBloquear ||
+                            !c.terceroId ||
+                            guardandoBloqueoId === c.terceroId
+                          }
+                          onChange={(e) =>
+                            handleToggleBloqueoFila(c, e.target.checked)
+                          }
+                          title={
+                            c.puedeBloquear
+                              ? "Bloquear cliente por límite de cartera"
+                              : "Disponible cuando la deuda esté cerca, igual o superior al límite"
+                          }
+                          aria-label={`Bloquear a ${c.clienteNombre}`}
+                          className="rounded cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                        />
                       </td>
                     </tr>
                   ))
@@ -1143,7 +1315,7 @@ function SaldosPorClienteContenido() {
               <thead>
                 <tr className="border-b border-zinc-200 dark:border-zinc-800 text-[10px] font-bold uppercase text-zinc-500 bg-zinc-50 dark:bg-zinc-800/50">
                   <th className="py-1.5 px-3">Factura</th>
-                  <th className="py-1.5 px-3">Cliente</th>
+                  <th className="py-1.5 px-3">Tercero</th>
                   <th className="py-1.5 px-3">Emisión</th>
                   <th className="py-1.5 px-3">Vencimiento</th>
                   <th className="py-1.5 px-3 text-right">Días Mora</th>
@@ -1162,7 +1334,7 @@ function SaldosPorClienteContenido() {
                     >
                       {cargandoSaldos
                         ? "Consultando facturas a la fecha de corte..."
-                        : "No hay facturas para los filtros seleccionados."}
+                        : "No hay facturas para el tercero seleccionado."}
                     </td>
                   </tr>
                 ) : (
