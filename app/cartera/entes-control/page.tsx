@@ -34,6 +34,7 @@ interface CampoDefinicion {
   campo: string;
   etiqueta: string;
   claveSalida: string;
+  esNumero?: boolean;
 }
 
 interface PlantillaInformeControl {
@@ -54,6 +55,13 @@ interface SucursalOption {
   empresa_id: number;
   nombre: string;
 }
+
+const PREFIJO_POR_TABLA: Record<TablaOrigen, string> = {
+  facturas_emitidas: "factura.",
+  detalle_facturas_emitidas: "detalle.",
+  notas_facturas_emitidas: "nota.",
+  cobros_facturas_emitidas: "cobro.",
+};
 
 const CATALOGO_TABLAS: Array<{
   id: TablaOrigen;
@@ -101,18 +109,21 @@ const CATALOGO_TABLAS: Array<{
         campo: "subtotal",
         etiqueta: "Subtotal",
         claveSalida: "factura.subtotal",
+        esNumero: true,
       },
       {
         tabla: "facturas_emitidas",
         campo: "total_iva",
         etiqueta: "Total IVA",
         claveSalida: "factura.total_iva",
+        esNumero: true,
       },
       {
         tabla: "facturas_emitidas",
         campo: "total_factura",
         etiqueta: "Total Factura",
         claveSalida: "factura.total_factura",
+        esNumero: true,
       },
       {
         tabla: "facturas_emitidas",
@@ -144,18 +155,21 @@ const CATALOGO_TABLAS: Array<{
         campo: "cantidad",
         etiqueta: "Cantidad",
         claveSalida: "detalle.cantidad",
+        esNumero: true,
       },
       {
         tabla: "detalle_facturas_emitidas",
         campo: "valor_unitario",
         etiqueta: "Valor Unitario",
         claveSalida: "detalle.valor_unitario",
+        esNumero: true,
       },
       {
         tabla: "detalle_facturas_emitidas",
         campo: "total",
         etiqueta: "Total Ítem",
         claveSalida: "detalle.total",
+        esNumero: true,
       },
     ],
   },
@@ -187,6 +201,7 @@ const CATALOGO_TABLAS: Array<{
         campo: "total_nota",
         etiqueta: "Valor Nota",
         claveSalida: "nota.total_nota",
+        esNumero: true,
       },
     ],
   },
@@ -212,6 +227,7 @@ const CATALOGO_TABLAS: Array<{
         campo: "monto_abono",
         etiqueta: "Monto Abono",
         claveSalida: "cobro.monto_abono",
+        esNumero: true,
       },
     ],
   },
@@ -329,6 +345,7 @@ function ConstructorInformesEntesControlContenido() {
     "nota.total_nota",
   ]);
   const [filtroTexto, setFiltroTexto] = useState<string>("");
+  const [soloFacturasVivas, setSoloFacturasVivas] = useState<boolean>(false);
 
   const [nombrePlantilla, setNombrePlantilla] = useState<string>("");
   const [plantillas, setPlantillas] = useState<PlantillaInformeControl[]>([]);
@@ -531,26 +548,18 @@ function ConstructorInformesEntesControlContenido() {
   }, [sucursales, sucursalId]);
 
   const toggleTabla = (tabla: TablaOrigen) => {
-    setPlantillaActivaId("");
+    const prefijo = PREFIJO_POR_TABLA[tabla];
     setTablasSeleccionadas((prev) => {
       const existe = prev.includes(tabla);
       if (existe) {
         if (prev.length === 1 && tabla === "facturas_emitidas") return prev;
         const next = prev.filter((t) => t !== tabla);
         setCamposSeleccionados((cPrev) =>
-          cPrev.filter((key) => !key.startsWith(`${tabla.split("_")[0]}.`))
+          cPrev.filter((key) => !key.startsWith(prefijo))
         );
         return next;
       } else {
         const next = [...prev, tabla];
-        const prefijo =
-          tabla === "facturas_emitidas"
-            ? "factura."
-            : tabla === "detalle_facturas_emitidas"
-            ? "detalle."
-            : tabla === "notas_facturas_emitidas"
-            ? "nota."
-            : "cobro.";
         const nuevosCampos = TODOS_LOS_CAMPOS.filter((c) =>
           c.claveSalida.startsWith(prefijo)
         ).map((c) => c.claveSalida);
@@ -563,7 +572,6 @@ function ConstructorInformesEntesControlContenido() {
   };
 
   const toggleCampo = (claveSalida: string) => {
-    setPlantillaActivaId("");
     setCamposSeleccionados((prev) =>
       prev.includes(claveSalida)
         ? prev.filter((k) => k !== claveSalida)
@@ -571,31 +579,123 @@ function ConstructorInformesEntesControlContenido() {
     );
   };
 
-  const guardarPlantillaActual = () => {
-    const titulo =
-      nombrePlantilla.trim() || `Informe Control (${plantillas.length + 1})`;
-    const nueva: PlantillaInformeControl = {
-      id: `plantilla-${Date.now()}`,
-      nombre: titulo,
-      tablas: [...tablasSeleccionadas],
-      campos: [...camposSeleccionados],
-      creadaEn: new Date().toISOString().slice(0, 10),
-    };
-    const actualizadas = [nueva, ...plantillas];
-    setPlantillas(actualizadas);
-    setPlantillaActivaId(nueva.id);
+  const nuevaPlantilla = () => {
+    setPlantillaActivaId("");
     setNombrePlantilla("");
+    setTablasSeleccionadas(["facturas_emitidas"]);
+    setCamposSeleccionados([
+      "factura.numero_factura",
+      "factura.fecha_emision",
+      "factura.cliente_nit",
+      "factura.cliente_nombre",
+      "factura.total_factura",
+    ]);
+    setAvisoPlantilla(
+      "Modo nuevo informe listo: configura tablas y columnas, escribe un nombre y haz clic en Guardar."
+    );
+    setTimeout(() => setAvisoPlantilla(""), 3500);
+  };
+
+  const guardarPlantillaActual = () => {
+    const prefijosActivos = tablasSeleccionadas.map((t) => PREFIJO_POR_TABLA[t]);
+    const camposFiltrados = camposSeleccionados.filter((clave) =>
+      prefijosActivos.some((pref) => clave.startsWith(pref))
+    );
+
+    const nombreLimpio = nombrePlantilla.trim();
+    const existentePorId = plantillaActivaId
+      ? plantillas.find((p) => p.id === plantillaActivaId)
+      : undefined;
+    const existentePorNombre =
+      !existentePorId && nombreLimpio
+        ? plantillas.find(
+            (p) => p.nombre.trim().toLowerCase() === nombreLimpio.toLowerCase()
+          )
+        : undefined;
+
+    const objetivo = existentePorId || existentePorNombre;
+    const fechaHoy = new Date().toISOString().slice(0, 10);
+
+    let actualizadas: PlantillaInformeControl[];
+    let tituloFinal: string;
+    let idFinal: string;
+
+    if (objetivo) {
+      const cambioNombreANuevo =
+        existentePorId &&
+        nombreLimpio &&
+        nombreLimpio.toLowerCase() !==
+          existentePorId.nombre.trim().toLowerCase() &&
+        !plantillas.some(
+          (p) =>
+            p.id !== existentePorId.id &&
+            p.nombre.trim().toLowerCase() === nombreLimpio.toLowerCase()
+        );
+
+      if (cambioNombreANuevo) {
+        tituloFinal = nombreLimpio;
+        idFinal = `plantilla-${Date.now()}`;
+        const nueva: PlantillaInformeControl = {
+          id: idFinal,
+          nombre: tituloFinal,
+          tablas: [...tablasSeleccionadas],
+          campos: camposFiltrados,
+          creadaEn: fechaHoy,
+        };
+        actualizadas = [nueva, ...plantillas];
+      } else {
+        tituloFinal = nombreLimpio || objetivo.nombre;
+        idFinal = objetivo.id;
+        actualizadas = plantillas.map((p) =>
+          p.id === objetivo.id
+            ? {
+                ...p,
+                nombre: tituloFinal,
+                tablas: [...tablasSeleccionadas],
+                campos: camposFiltrados,
+                creadaEn: fechaHoy,
+              }
+            : p
+        );
+      }
+    } else {
+      tituloFinal =
+        nombreLimpio || `Informe Control (${plantillas.length + 1})`;
+      idFinal = `plantilla-${Date.now()}`;
+      const nueva: PlantillaInformeControl = {
+        id: idFinal,
+        nombre: tituloFinal,
+        tablas: [...tablasSeleccionadas],
+        campos: camposFiltrados,
+        creadaEn: fechaHoy,
+      };
+      actualizadas = [nueva, ...plantillas];
+    }
+
+    setPlantillas(actualizadas);
+    setPlantillaActivaId(idFinal);
+    setNombrePlantilla(tituloFinal);
     if (typeof window !== "undefined") {
       localStorage.setItem(claveStoragePlantillas, JSON.stringify(actualizadas));
     }
-    setAvisoPlantilla(`Plantilla "${titulo}" guardada para próximas consultas.`);
+    setAvisoPlantilla(
+      objetivo
+        ? `Plantilla "${tituloFinal}" actualizada.`
+        : `Plantilla "${tituloFinal}" guardada para próximas consultas.`
+    );
     setTimeout(() => setAvisoPlantilla(""), 3500);
   };
 
   const aplicarPlantilla = (p: PlantillaInformeControl) => {
     setPlantillaActivaId(p.id);
+    setNombrePlantilla(p.nombre);
     setTablasSeleccionadas(p.tablas);
-    setCamposSeleccionados(p.campos);
+    const prefijosPlantilla = p.tablas.map((t) => PREFIJO_POR_TABLA[t]);
+    setCamposSeleccionados(
+      p.campos.filter((clave) =>
+        prefijosPlantilla.some((pref) => clave.startsWith(pref))
+      )
+    );
     setAvisoPlantilla(`Plantilla "${p.nombre}" cargada.`);
     setTimeout(() => setAvisoPlantilla(""), 2500);
   };
@@ -603,7 +703,10 @@ function ConstructorInformesEntesControlContenido() {
   const eliminarPlantilla = (id: string) => {
     const filtradas = plantillas.filter((p) => p.id !== id);
     setPlantillas(filtradas);
-    if (plantillaActivaId === id) setPlantillaActivaId("");
+    if (plantillaActivaId === id) {
+      setPlantillaActivaId("");
+      setNombrePlantilla("");
+    }
     if (typeof window !== "undefined") {
       localStorage.setItem(claveStoragePlantillas, JSON.stringify(filtradas));
     }
@@ -617,6 +720,12 @@ function ConstructorInformesEntesControlContenido() {
       if (sucNum && Number(f.sucursal_id) !== sucNum) return false;
       const fechaFac = toFechaIso(f.fecha_emision);
       if (!estaEnRango(fechaFac, fechaDesde, fechaHasta)) return false;
+
+      if (soloFacturasVivas) {
+        const saldoPendiente = Number(f.saldo_pendiente ?? 0);
+        if (saldoPendiente <= 0) return false;
+      }
+
       return true;
     });
 
@@ -695,15 +804,36 @@ function ConstructorInformesEntesControlContenido() {
     }
 
     const q = filtroTexto.trim().toLowerCase();
-    if (!q) return filasResultantes;
+    const filasFiltradasPorTexto = !q
+      ? filasResultantes
+      : filasResultantes.filter((row) =>
+          Object.values(row).some((val) =>
+            String(val ?? "")
+              .toLowerCase()
+              .includes(q)
+          )
+        );
 
-    return filasResultantes.filter((row) =>
-      Object.values(row).some((val) =>
-        String(val ?? "")
-          .toLowerCase()
-          .includes(q)
-      )
-    );
+    return [...filasFiltradasPorTexto].sort((a, b) => {
+      const fechaA = String(a["factura.fecha_emision"] || "");
+      const fechaB = String(b["factura.fecha_emision"] || "");
+      if (fechaA !== fechaB) {
+        return fechaA.localeCompare(fechaB);
+      }
+
+      const nombreA = String(a["factura.cliente_nombre"] || "").trim();
+      const nombreB = String(b["factura.cliente_nombre"] || "").trim();
+      const cmpNombre = nombreA.localeCompare(nombreB, "es-CO", {
+        sensitivity: "base",
+      });
+      if (cmpNombre !== 0) {
+        return cmpNombre;
+      }
+
+      const numA = String(a["factura.numero_factura"] || "");
+      const numB = String(b["factura.numero_factura"] || "");
+      return numA.localeCompare(numB, "es-CO", { numeric: true });
+    });
   }, [
     facturasRaw,
     detallesRaw,
@@ -712,15 +842,19 @@ function ConstructorInformesEntesControlContenido() {
     sucursalId,
     fechaDesde,
     fechaHasta,
+    soloFacturasVivas,
     tablasSeleccionadas,
     filtroTexto,
   ]);
 
   const columnasActivas = useMemo(() => {
-    return TODOS_LOS_CAMPOS.filter((c) =>
-      camposSeleccionados.includes(c.claveSalida)
+    const prefijosActivos = tablasSeleccionadas.map((t) => PREFIJO_POR_TABLA[t]);
+    return TODOS_LOS_CAMPOS.filter(
+      (c) =>
+        prefijosActivos.some((pref) => c.claveSalida.startsWith(pref)) &&
+        camposSeleccionados.includes(c.claveSalida)
     );
-  }, [camposSeleccionados]);
+  }, [tablasSeleccionadas, camposSeleccionados]);
 
   const handleExportarExcel = async () => {
     if (!mounted || exportando) return;
@@ -1014,11 +1148,21 @@ function ConstructorInformesEntesControlContenido() {
 
         {/* 2. CAMPOS */}
         <div className="lg:col-span-5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-4 rounded-2xl shadow-sm space-y-2.5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 font-extrabold text-zinc-800 dark:text-zinc-100">
               <Columns className="w-4 h-4 text-emerald-600" />
               <span>2. Campos del Informe ({columnasActivas.length})</span>
             </div>
+
+            <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-zinc-700 dark:text-zinc-200 cursor-pointer shrink-0">
+              <input
+                type="checkbox"
+                checked={soloFacturasVivas}
+                onChange={(e) => setSoloFacturasVivas(e.target.checked)}
+                className="rounded cursor-pointer"
+              />
+              <span>Facturas con Saldo</span>
+            </label>
           </div>
 
           <div className="space-y-3 max-h-64 overflow-y-auto pr-1">
@@ -1055,9 +1199,19 @@ function ConstructorInformesEntesControlContenido() {
 
         {/* 3. PLANTILLAS GUARDADAS */}
         <div className="lg:col-span-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-4 rounded-2xl shadow-sm space-y-2.5">
-          <div className="flex items-center gap-1.5 font-extrabold text-zinc-800 dark:text-zinc-100">
-            <FolderOpen className="w-4 h-4 text-amber-600" />
-            <span>3. Plantillas Guardadas</span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-extrabold text-zinc-800 dark:text-zinc-100">
+              <FolderOpen className="w-4 h-4 text-amber-600" />
+              <span>3. Plantillas Guardadas</span>
+            </div>
+            <button
+              type="button"
+              onClick={nuevaPlantilla}
+              title="Crear un informe nuevo sin sobrescribir el seleccionado"
+              className="px-2 py-0.5 rounded-lg border border-zinc-300 dark:border-zinc-600 bg-zinc-50 dark:bg-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-700 text-[11px] font-bold text-zinc-700 dark:text-zinc-200 cursor-pointer shrink-0"
+            >
+              Nueva
+            </button>
           </div>
 
           <div className="flex gap-1.5">
@@ -1066,7 +1220,7 @@ function ConstructorInformesEntesControlContenido() {
               value={nombrePlantilla}
               onChange={(e) => setNombrePlantilla(e.target.value)}
               placeholder="Nombre de plantilla..."
-              className="flex-1 px-2.5 py-1.5 rounded-xl border border-zinc-300 dark:border-zinc-600 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100"
+              className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl border border-zinc-300 dark:border-zinc-600 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100"
             />
             <button
               type="button"
@@ -1127,7 +1281,7 @@ function ConstructorInformesEntesControlContenido() {
             registros · {columnasActivas.length} columnas)
           </span>
           <span className="text-[11px] font-mono text-zinc-500">
-            Periodo: {fechaDesde || "—"} a {fechaHasta || "—"}
+            Periodo: {fechaDesde || "—"} a {fechaHasta || "—"} · Orden: Fecha Emisión, Nombre / Razón Social
           </span>
         </div>
 
@@ -1138,7 +1292,9 @@ function ConstructorInformesEntesControlContenido() {
                 {columnasActivas.map((col) => (
                   <th
                     key={col.claveSalida}
-                    className="py-1.5 px-3 whitespace-nowrap"
+                    className={`py-1.5 px-3 whitespace-nowrap ${
+                      col.esNumero ? "text-right" : "text-left"
+                    }`}
                   >
                     {col.etiqueta}
                   </th>
@@ -1166,7 +1322,9 @@ function ConstructorInformesEntesControlContenido() {
                     {columnasActivas.map((col) => (
                       <td
                         key={col.claveSalida}
-                        className="py-1.5 px-3 font-mono whitespace-nowrap"
+                        className={`py-1.5 px-3 font-mono whitespace-nowrap ${
+                          col.esNumero ? "text-right" : "text-left"
+                        }`}
                       >
                         {formatoValorCelda(fila[col.claveSalida])}
                       </td>

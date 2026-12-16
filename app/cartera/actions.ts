@@ -175,7 +175,8 @@ export async function consultarSaldosYEdadCartera(params: {
       const emisionIso = toFechaIso(f.fecha_emision as string | null);
       if (emisionIso && emisionIso > corte) continue;
 
-      const vencIso = toFechaIso(f.fecha_vencimiento as string | null) || emisionIso;
+      const vencIso =
+        toFechaIso(f.fecha_vencimiento as string | null) || emisionIso;
       const vigencia = emisionIso ? emisionIso.slice(0, 4) : "—";
       const fid = String(f.id);
       const valorOriginal = Number(f.total_factura || 0);
@@ -298,6 +299,7 @@ export async function obtenerDetalleFacturaCartera(
     return { success: false, items: [], cobros: [], notas: [], error: msg };
   }
 }
+
 export async function consultarInformesPeriodoCartera(params: {
   empresaId?: number | string | null;
   sucursalId?: number | string | null;
@@ -515,6 +517,7 @@ export async function consultarInformesPeriodoCartera(params: {
     };
   }
 }
+
 export async function consultarInformesEntesControlCartera(params: {
   empresaId?: number | string | null;
   sucursalId?: number | string | null;
@@ -625,6 +628,7 @@ export async function consultarInformesEntesControlCartera(params: {
     };
   }
 }
+
 export async function consultarConstructorEntesControl(params: {
   empresaId?: number | string | null;
   sucursalId?: number | string | null;
@@ -683,5 +687,579 @@ export async function consultarConstructorEntesControl(params: {
       notas: [],
       cobros: [],
     };
+  }
+}
+
+export async function consultarBaseMoraCartera(params: {
+  empresaId?: number | string | null;
+}): Promise<{
+  success: boolean;
+  error?: string;
+  facturas: Array<Record<string, any>>;
+  notas: Array<Record<string, any>>;
+  cobros: Array<Record<string, any>>;
+  moraCausadaPrevia: Array<Record<string, any>>;
+  clasesDocumento: Array<Record<string, any>>;
+}> {
+  try {
+    const supabase = getSupabaseAdmin();
+    const empId = await resolverEmpresaId(params.empresaId);
+
+    const [facRes, notRes, cobRes, claRes, moraRes] = await Promise.all([
+      supabase
+        .from("facturas_emitidas")
+        .select("*")
+        .eq("empresa_id", empId)
+        .order("fecha_emision", { ascending: true }),
+      supabase
+        .from("notas_facturas_emitidas")
+        .select("*")
+        .eq("empresa_id", empId),
+      supabase
+        .from("cobros_facturas_emitidas")
+        .select("*")
+        .eq("empresa_id", empId),
+      supabase
+        .from("clases_documento")
+        .select("*")
+        .eq("empresa_id", empId)
+        .order("id", { ascending: true }),
+      supabase
+        .from("mora_facturas_emitidas")
+        .select("*")
+        .eq("empresa_id", empId)
+        .neq("estado", "Anulada"),
+    ]);
+
+    if (facRes.error) throw new Error(facRes.error.message);
+
+    return {
+      success: true,
+      facturas: facRes.data || [],
+      notas: notRes.data || [],
+      cobros: cobRes.data || [],
+      moraCausadaPrevia: moraRes.error ? [] : moraRes.data || [],
+      clasesDocumento: claRes.data || [],
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      success: false,
+      error: msg,
+      facturas: [],
+      notas: [],
+      cobros: [],
+      moraCausadaPrevia: [],
+      clasesDocumento: [],
+    };
+  }
+}
+
+export async function obtenerParametrizacionClaseAction(params: {
+  empresaId?: number | string | null;
+  claseDocumentoId: number | string;
+}): Promise<{
+  success: boolean;
+  error?: string;
+  debitoId: number | null;
+  creditoId: number | null;
+  ivaId: number | null;
+  debitoLabel: string;
+  creditoLabel: string;
+  ivaLabel: string;
+}> {
+  try {
+    const supabase = getSupabaseAdmin();
+    const empNum = await resolverEmpresaId(params.empresaId);
+    const claseNum = Number(params.claseDocumentoId);
+
+    if (!Number.isFinite(claseNum) || claseNum <= 0) {
+      return {
+        success: false,
+        debitoId: null,
+        creditoId: null,
+        ivaId: null,
+        debitoLabel: "Sin parametrizar",
+        creditoLabel: "Sin parametrizar",
+        ivaLabel: "No aplica",
+      };
+    }
+
+    const { data: rel, error: relError } = await supabase
+      .from("clase_documento_conceptos")
+      .select(
+        "id, clase_documento_id, empresa_id, concepto_auxiliar_debito, concepto_auxiliar_credito, concepto_auxiliar_iva_id"
+      )
+      .eq("empresa_id", empNum)
+      .eq("clase_documento_id", claseNum)
+      .maybeSingle();
+
+    if (relError) {
+      return {
+        success: false,
+        error: relError.message,
+        debitoId: null,
+        creditoId: null,
+        ivaId: null,
+        debitoLabel: "Error consultando",
+        creditoLabel: "Error consultando",
+        ivaLabel: "Error",
+      };
+    }
+
+    if (!rel) {
+      return {
+        success: true,
+        debitoId: null,
+        creditoId: null,
+        ivaId: null,
+        debitoLabel: "No configurado en clase_documento_conceptos",
+        creditoLabel: "No configurado en clase_documento_conceptos",
+        ivaLabel: "No configurado",
+      };
+    }
+
+    const debitoId = rel.concepto_auxiliar_debito
+      ? Number(rel.concepto_auxiliar_debito)
+      : null;
+    const creditoId = rel.concepto_auxiliar_credito
+      ? Number(rel.concepto_auxiliar_credito)
+      : null;
+    const ivaId = rel.concepto_auxiliar_iva_id
+      ? Number(rel.concepto_auxiliar_iva_id)
+      : null;
+
+    const ids = Array.from(
+      new Set(
+        [debitoId, creditoId, ivaId].filter(
+          (n): n is number => typeof n === "number" && Number.isFinite(n) && n > 0
+        )
+      )
+    );
+
+    const mapa = new Map<number, string>();
+    if (ids.length > 0) {
+      const { data: auxRows } = await supabase
+        .from("conceptos_auxiliares")
+        .select("id, codigo_auxiliar, nombre")
+        .eq("empresa_id", empNum)
+        .in("id", ids);
+
+      for (const a of auxRows || []) {
+        const aid = Number(a.id);
+        const cod = String(a.codigo_auxiliar || "").trim();
+        const nom = String(a.nombre || "").trim() || `Concepto #${aid}`;
+        mapa.set(aid, cod ? `${cod} — ${nom}` : nom);
+      }
+    }
+
+    return {
+      success: true,
+      debitoId,
+      creditoId,
+      ivaId,
+      debitoLabel: debitoId
+        ? mapa.get(debitoId) || `Concepto #${debitoId}`
+        : "Sin concepto débito",
+      creditoLabel: creditoId
+        ? mapa.get(creditoId) || `Concepto #${creditoId}`
+        : "Sin concepto crédito",
+      ivaLabel: ivaId
+        ? mapa.get(ivaId) || `Concepto #${ivaId}`
+        : "No aplica",
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      success: false,
+      error: msg,
+      debitoId: null,
+      creditoId: null,
+      ivaId: null,
+      debitoLabel: "Sin parametrizar",
+      creditoLabel: "Sin parametrizar",
+      ivaLabel: "No aplica",
+    };
+  }
+}
+
+export async function causarMoraNiifAction(input: {
+  empresaId: number;
+  sucursalId: number | null;
+  claseDocumentoId: number;
+  fechaContableIso: string;
+  tasaMoraAnual: string;
+  usuarioUuid?: string | null;
+  estadoTransaccion?: string;
+  comprobantesPorNit: Array<{
+    clienteId?: number | null;
+    clienteNit: string;
+    clienteNombre: string;
+    valorMora: number;
+    ivaMora?: number;
+  }>;
+  detallePorFactura: Array<{
+    facturaEmitidaId: string;
+    sucursalId?: number | null;
+    clienteId?: number | null;
+    clienteNit: string;
+    clienteNombre: string;
+    fechaDesde: string;
+    fechaHasta: string;
+    diasMora: number;
+    baseSaldo: number;
+    tasaAnual: number;
+    valorMora: number;
+    ivaMora: number;
+  }>;
+}): Promise<{
+  ok: boolean;
+  error?: string;
+  comprobantesCreados?: number;
+  facturasCausadas?: number;
+  ultimoConsecutivo?: number;
+}> {
+  let supabaseAdmin: ReturnType<typeof getSupabaseAdmin> | null = null;
+  let consecutivoIdRow: number | null = null;
+  let consecutivoInicial: number | null = null;
+  const transaccionesCreadasIds: number[] = [];
+
+  async function ejecutarRollback(motivoError: string): Promise<string> {
+    const pasosRollback: string[] = [];
+
+    if (supabaseAdmin) {
+      if (transaccionesCreadasIds.length > 0) {
+        // Borrado explícito por seguridad en tablas hijas y luego en transacciones
+        await supabaseAdmin
+          .from("mora_facturas_emitidas")
+          .delete()
+          .in("transaccion_id", transaccionesCreadasIds);
+
+        await supabaseAdmin
+          .from("detalle_transacciones")
+          .delete()
+          .in("transaccion_id", transaccionesCreadasIds);
+
+        const { error: delTxErr } = await supabaseAdmin
+          .from("transacciones")
+          .delete()
+          .in("id", transaccionesCreadasIds);
+
+        if (delTxErr) {
+          pasosRollback.push(
+            `no se pudieron revertir todas las transacciones (${delTxErr.message})`
+          );
+        } else {
+          pasosRollback.push(
+            `${transaccionesCreadasIds.length} transacción(es) revertida(s)`
+          );
+        }
+      }
+
+      if (consecutivoIdRow !== null && consecutivoInicial !== null) {
+        const { error: revConsErr } = await supabaseAdmin
+          .from("consecutivos")
+          .update({
+            ultimo_numero: consecutivoInicial,
+            actualizado_en: new Date().toISOString(),
+          })
+          .eq("id", consecutivoIdRow);
+
+        if (revConsErr) {
+          pasosRollback.push(
+            `no se pudo restaurar el consecutivo a ${consecutivoInicial} (${revConsErr.message})`
+          );
+        } else {
+          pasosRollback.push(
+            `consecutivo restaurado a ${consecutivoInicial}`
+          );
+        }
+      }
+    }
+
+    const detalleRollback =
+      pasosRollback.length > 0 ? ` [Rollback: ${pasosRollback.join(", ")}]` : "";
+    return `${motivoError}${detalleRollback}`;
+  }
+
+  try {
+    const supabase = getSupabaseAdmin();
+    supabaseAdmin = supabase;
+
+    const empNum = await resolverEmpresaId(input.empresaId);
+    const sucNum =
+      input.sucursalId && Number.isFinite(Number(input.sucursalId))
+        ? Number(input.sucursalId)
+        : null;
+    const claseNum = Number(input.claseDocumentoId);
+    const fechaContableIso = input.fechaContableIso;
+    const estadoTx = (input.estadoTransaccion || "Registrado").trim();
+
+    if (!Number.isFinite(claseNum) || claseNum <= 0) {
+      return { ok: false, error: "Clase de documento inválida." };
+    }
+
+    const validosNit = (input.comprobantesPorNit || []).filter(
+      (c) => Number(c.valorMora) > 0
+    );
+    const validosFactura = (input.detallePorFactura || []).filter(
+      (f) => Number(f.valorMora) > 0 && Boolean(f.facturaEmitidaId)
+    );
+
+    if (validosNit.length === 0 || validosFactura.length === 0) {
+      return {
+        ok: false,
+        error: "No hay valores de mora mayores a 0 pendientes por causar.",
+      };
+    }
+
+    const { data: rel, error: relError } = await supabase
+      .from("clase_documento_conceptos")
+      .select(
+        "id, clase_documento_id, empresa_id, concepto_auxiliar_debito, concepto_auxiliar_credito, concepto_auxiliar_iva_id"
+      )
+      .eq("empresa_id", empNum)
+      .eq("clase_documento_id", claseNum)
+      .maybeSingle();
+
+    if (relError) {
+      return {
+        ok: false,
+        error: `Error consultando clase_documento_conceptos: ${relError.message}`,
+      };
+    }
+
+    const debitoId = rel?.concepto_auxiliar_debito
+      ? Number(rel.concepto_auxiliar_debito)
+      : null;
+    const creditoId = rel?.concepto_auxiliar_credito
+      ? Number(rel.concepto_auxiliar_credito)
+      : null;
+    const ivaId = rel?.concepto_auxiliar_iva_id
+      ? Number(rel.concepto_auxiliar_iva_id)
+      : null;
+
+    // Validación estricta: ambos conceptos auxiliares (débito y crédito) son obligatorios
+    if (!debitoId || !creditoId) {
+      return {
+        ok: false,
+        error:
+          "La clase de documento debe tener parametrizados tanto el concepto auxiliar Débito como el Crédito en clase_documento_conceptos.",
+      };
+    }
+
+    const { data: consRow, error: consError } = await supabase
+      .from("consecutivos")
+      .select("id, prefijo, ultimo_numero, longitud_numero")
+      .eq("empresa_id", empNum)
+      .eq("clase_documento_id", claseNum)
+      .maybeSingle();
+
+    if (consError || !consRow) {
+      return {
+        ok: false,
+        error: `No se encontró consecutivo para empresa ${empNum} y clase ${claseNum}: ${
+          consError?.message || "registro inexistente"
+        }`,
+      };
+    }
+
+    consecutivoIdRow = Number(consRow.id);
+    consecutivoInicial = Number(consRow.ultimo_numero ?? 0);
+    let consecutivoActual = consecutivoInicial;
+
+    const prefijo = String(consRow.prefijo ?? "").trim();
+    const longitudNumero = Math.max(1, Number(consRow.longitud_numero ?? 6));
+
+    let comprobantesCreados = 0;
+    let facturasCausadasTotal = 0;
+
+    for (const item of validosNit) {
+      const siguienteNumero = consecutivoActual + 1;
+      const numeroFormateado = String(siguienteNumero).padStart(
+        longitudNumero,
+        "0"
+      );
+      const numeroDoc = prefijo ? `${prefijo}${numeroFormateado}` : numeroFormateado;
+      const montoMora = Number(Number(item.valorMora).toFixed(2));
+      const montoIva =
+        ivaId && Number(item.ivaMora || 0) > 0
+          ? Number(Number(item.ivaMora).toFixed(2))
+          : 0;
+      const totalDebitoCliente = Number((montoMora + montoIva).toFixed(2));
+      const terceroVal = item.clienteId ?? null;
+
+      const lineas: Array<Record<string, any>> = [
+        {
+          transaccion_id: 0, // se asigna tras insertar la cabecera
+          concepto_auxiliar_id: debitoId,
+          tercero_id: terceroVal,
+          debito: totalDebitoCliente,
+          credito: 0,
+          fecha_contable: fechaContableIso,
+        },
+        {
+          transaccion_id: 0,
+          concepto_auxiliar_id: creditoId,
+          tercero_id: terceroVal,
+          debito: 0,
+          credito: montoMora,
+          fecha_contable: fechaContableIso,
+        },
+      ];
+
+      if (ivaId && montoIva > 0) {
+        lineas.push({
+          transaccion_id: 0,
+          concepto_auxiliar_id: ivaId,
+          tercero_id: terceroVal,
+          debito: 0,
+          credito: montoIva,
+          fecha_contable: fechaContableIso,
+        });
+      }
+
+      // Validación estricta de cuadre contable antes de grabar
+      const sumaDebitos = Number(
+        lineas.reduce((acc, l) => acc + Number(l.debito || 0), 0).toFixed(2)
+      );
+      const sumaCreditos = Number(
+        lineas.reduce((acc, l) => acc + Number(l.credito || 0), 0).toFixed(2)
+      );
+      const diferenciaCuadre = Number((sumaDebitos - sumaCreditos).toFixed(2));
+
+      if (Math.abs(diferenciaCuadre) > 0.01) {
+        const msg = await ejecutarRollback(
+          `Comprobante descuadrado para NIT ${
+            item.clienteNit || item.clienteNombre
+          } (Débito: ${sumaDebitos}, Crédito: ${sumaCreditos}, Diferencia: ${diferenciaCuadre}).`
+        );
+        return { ok: false, error: msg };
+      }
+
+      const payloadTx: Record<string, any> = {
+        empresa_id: empNum,
+        sucursal_id: sucNum,
+        clase_documento_id: claseNum,
+        numero_documento: numeroDoc,
+        fecha_emision: fechaContableIso,
+        fecha_vencimiento: null,
+        glosa_concepto: `Causación interés de mora NIIF (${input.tasaMoraAnual}% E.A.) - ${
+          item.clienteNombre
+        } (${item.clienteNit || "S/N"})`,
+        modulo_origen: "FACTURAS_EMITIDAS",
+        estado: estadoTx,
+        tercero_id: terceroVal,
+        fecha_contable: fechaContableIso,
+      };
+
+      if (input.usuarioUuid) {
+        payloadTx.creado_por_user_id = input.usuarioUuid;
+      }
+
+      const { data: txInsertada, error: txError } = await supabase
+        .from("transacciones")
+        .insert(payloadTx)
+        .select("id")
+        .single();
+
+      if (txError || !txInsertada?.id) {
+        const msg = await ejecutarRollback(
+          `Error al insertar en transacciones (NIT ${
+            item.clienteNit || item.clienteNombre
+          }): ${txError?.message || "sin ID"}`
+        );
+        return { ok: false, error: msg };
+      }
+
+      const transaccionId = Number(txInsertada.id);
+      transaccionesCreadasIds.push(transaccionId);
+
+      const lineasConTx = lineas.map((l) => ({
+        ...l,
+        transaccion_id: transaccionId,
+      }));
+
+      const { error: detError } = await supabase
+        .from("detalle_transacciones")
+        .insert(lineasConTx);
+
+      if (detError) {
+        const msg = await ejecutarRollback(
+          `Error al insertar en detalle_transacciones (NIT ${
+            item.clienteNit || item.clienteNombre
+          }): ${detError.message}`
+        );
+        return { ok: false, error: msg };
+      }
+
+      const keyNit = (item.clienteNit || item.clienteNombre).trim();
+      const facturasDeEsteNit = validosFactura.filter(
+        (f) => (f.clienteNit || f.clienteNombre).trim() === keyNit
+      );
+
+      if (facturasDeEsteNit.length > 0) {
+        const filasMoraDb = facturasDeEsteNit.map((f) => ({
+          empresa_id: empNum,
+          sucursal_id: f.sucursalId ?? sucNum,
+          factura_emitida_id: f.facturaEmitidaId,
+          transaccion_id: transaccionId,
+          cliente_id: f.clienteId ?? null,
+          cliente_nit: f.clienteNit || null,
+          cliente_nombre: f.clienteNombre || null,
+          fecha_desde: f.fechaDesde,
+          fecha_hasta: f.fechaHasta,
+          dias_mora: Number(f.diasMora),
+          base_saldo: Number(Number(f.baseSaldo).toFixed(2)),
+          tasa_anual: Number(Number(f.tasaAnual).toFixed(4)),
+          valor_mora: Number(Number(f.valorMora).toFixed(2)),
+          iva_mora: ivaId ? Number(Number(f.ivaMora || 0).toFixed(2)) : 0,
+          valor_recaudado: 0,
+          estado: "Causada",
+        }));
+
+        const { error: moraDbError } = await supabase
+          .from("mora_facturas_emitidas")
+          .insert(filasMoraDb);
+
+        if (moraDbError) {
+          const msg = await ejecutarRollback(
+            `Comprobante ${numeroDoc} creado, pero falló guardar en mora_facturas_emitidas: ${moraDbError.message}`
+          );
+          return { ok: false, error: msg };
+        }
+
+        facturasCausadasTotal += filasMoraDb.length;
+      }
+
+      const { error: updError } = await supabase
+        .from("consecutivos")
+        .update({
+          ultimo_numero: siguienteNumero,
+          actualizado_en: new Date().toISOString(),
+        })
+        .eq("id", consRow.id);
+
+      if (updError) {
+        const msg = await ejecutarRollback(
+          `Comprobante ${numeroDoc} creado, pero falló actualizar consecutivos: ${updError.message}`
+        );
+        return { ok: false, error: msg };
+      }
+
+      consecutivoActual = siguienteNumero;
+      comprobantesCreados += 1;
+    }
+
+    return {
+      ok: true,
+      comprobantesCreados,
+      facturasCausadas: facturasCausadasTotal,
+      ultimoConsecutivo: consecutivoActual,
+    };
+  } catch (err: unknown) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const msg = await ejecutarRollback(rawMsg);
+    return { ok: false, error: msg };
   }
 }

@@ -42,6 +42,27 @@ interface SucursalOption {
   nombre: string;
 }
 
+interface MoraFacturaRegistro {
+  id: string | number;
+  factura_emitida_id: string;
+  transaccion_id?: number | null;
+  fecha_desde?: string | null;
+  fecha_hasta?: string | null;
+  dias_mora?: number | null;
+  tasa_anual?: number | null;
+  valor_mora: number;
+  iva_mora: number;
+  valor_recaudado: number;
+  estado: string;
+}
+
+interface FacturaEnriquecida extends FacturaCarteraCorte {
+  saldoCapital: number;
+  moraPendiente: number;
+  totalExigible: number;
+  saldoEfectivo: number;
+}
+
 interface ClienteConsolidado {
   clienteKey: string;
   clienteNit: string;
@@ -50,6 +71,8 @@ interface ClienteConsolidado {
   valorOriginal: number;
   efectoNotas: number;
   abonosCorte: number;
+  saldoCapital: number;
+  moraPendiente: number;
   saldoTotal: number;
   porVencer: number;
   d1_30: number;
@@ -64,6 +87,7 @@ interface DetalleFacturaModalData {
   items: Array<Record<string, unknown>>;
   cobros: Array<Record<string, unknown>>;
   notas: Array<Record<string, unknown>>;
+  moras: MoraFacturaRegistro[];
 }
 
 function obtenerUsuarioIdLocal(): string | null {
@@ -140,6 +164,7 @@ function SaldosPorClienteContenido() {
   const [empresas, setEmpresas] = useState<EmpresaOption[]>([]);
   const [sucursales, setSucursales] = useState<SucursalOption[]>([]);
   const [facturasCorte, setFacturasCorte] = useState<FacturaCarteraCorte[]>([]);
+  const [morasEmpresa, setMorasEmpresa] = useState<MoraFacturaRegistro[]>([]);
 
   // Filtros y vistas
   const [modoVista, setModoVista] = useState<"CONSOLIDADO" | "FACTURAS">(
@@ -150,14 +175,16 @@ function SaldosPorClienteContenido() {
   const [tramoFiltro, setTramoFiltro] = useState<FiltroTramo>("TODOS");
   const [saldoMinimo, setSaldoMinimo] = useState<string>("");
   const [soloConSaldo, setSoloConSaldo] = useState<boolean>(true);
+  const [incluirMoraEnSaldo, setIncluirMoraEnSaldo] = useState<boolean>(true);
 
   // Detalle específico de factura
   const [facturaDetalle, setFacturaDetalle] =
-    useState<FacturaCarteraCorte | null>(null);
+    useState<FacturaEnriquecida | null>(null);
   const [detalleData, setDetalleData] = useState<DetalleFacturaModalData>({
     items: [],
     cobros: [],
     notas: [],
+    moras: [],
   });
   const [cargandoDetalle, setCargandoDetalle] = useState(false);
 
@@ -182,16 +209,44 @@ function SaldosPorClienteContenido() {
       if (!empStr) return;
       setCargandoSaldos(true);
       try {
-        const res = await consultarSaldosYEdadCartera({
-          empresaId: Number(empStr),
-          sucursalId: sucStr ? Number(sucStr) : null,
-          fechaCorte: corteStr || null,
-        });
-        if (res.success) {
-          setFacturasCorte(res.facturas);
+        const empNum = Number(empStr);
+        const [resSaldos, resMoras] = await Promise.all([
+          consultarSaldosYEdadCartera({
+            empresaId: empNum,
+            sucursalId: sucStr ? Number(sucStr) : null,
+            fechaCorte: corteStr || null,
+          }),
+          supabase
+            .from("mora_facturas_emitidas")
+            .select(
+              "id, factura_emitida_id, transaccion_id, fecha_desde, fecha_hasta, dias_mora, tasa_anual, valor_mora, iva_mora, valor_recaudado, estado"
+            )
+            .eq("empresa_id", empNum),
+        ]);
+
+        if (resSaldos.success) {
+          setFacturasCorte(resSaldos.facturas);
         } else {
           setFacturasCorte([]);
         }
+
+        const morasValidas: MoraFacturaRegistro[] = (resMoras.data || [])
+          .filter((m: any) => String(m.estado || "").toUpperCase() !== "ANULADA")
+          .map((m: any) => ({
+            id: m.id,
+            factura_emitida_id: String(m.factura_emitida_id || ""),
+            transaccion_id: m.transaccion_id ? Number(m.transaccion_id) : null,
+            fecha_desde: m.fecha_desde ? String(m.fecha_desde).slice(0, 10) : null,
+            fecha_hasta: m.fecha_hasta ? String(m.fecha_hasta).slice(0, 10) : null,
+            dias_mora: m.dias_mora !== null && m.dias_mora !== undefined ? Number(m.dias_mora) : null,
+            tasa_anual: m.tasa_anual !== null && m.tasa_anual !== undefined ? Number(m.tasa_anual) : null,
+            valor_mora: Number(m.valor_mora || 0),
+            iva_mora: Number(m.iva_mora || 0),
+            valor_recaudado: Number(m.valor_recaudado || 0),
+            estado: String(m.estado || "Causada"),
+          }));
+
+        setMorasEmpresa(morasValidas);
       } finally {
         setCargandoSaldos(false);
       }
@@ -326,16 +381,55 @@ function SaldosPorClienteContenido() {
     return found ? found.nombre.toUpperCase() : "SUCURSAL";
   }, [sucursales, sucursalId]);
 
+  // Mapa de mora pendiente por factura_emitida_id (CxC mora)
+  const moraPendientePorFactura = useMemo(() => {
+    const mapa = new Map<string, number>();
+    for (const m of morasEmpresa) {
+      if (!m.factura_emitida_id) continue;
+      const totalMora = Number(m.valor_mora || 0) + Number(m.iva_mora || 0);
+      const recaudado = Number(m.valor_recaudado || 0);
+      const pendiente = Math.max(0, Number((totalMora - recaudado).toFixed(2)));
+      mapa.set(
+        m.factura_emitida_id,
+        Number(((mapa.get(m.factura_emitida_id) || 0) + pendiente).toFixed(2))
+      );
+    }
+    return mapa;
+  }, [morasEmpresa]);
+
+  const facturasEnriquecidas = useMemo<FacturaEnriquecida[]>(() => {
+    return facturasCorte.map((f) => {
+      const saldoCapital = Number(f.saldoCorte || 0);
+      const moraPendiente = Number(
+        (moraPendientePorFactura.get(f.id) || 0).toFixed(2)
+      );
+      const totalExigible = Number((saldoCapital + moraPendiente).toFixed(2));
+      const saldoEfectivo = incluirMoraEnSaldo ? totalExigible : saldoCapital;
+
+      return {
+        ...f,
+        saldoCapital,
+        moraPendiente,
+        totalExigible,
+        saldoEfectivo,
+      };
+    });
+  }, [facturasCorte, moraPendientePorFactura, incluirMoraEnSaldo]);
+
   const facturasFiltradas = useMemo(() => {
     const q = busqueda.trim().toLowerCase();
     const qDigits = busqueda.replace(/[^0-9]/g, "");
     const minVal = saldoMinimo.trim() !== "" ? Number(saldoMinimo) : null;
 
-    return facturasCorte.filter((f) => {
-      if (soloConSaldo && f.saldoCorte <= 0) return false;
+    return facturasEnriquecidas.filter((f) => {
+      if (soloConSaldo && f.saldoEfectivo <= 0) return false;
       if (clienteFiltroKey && f.clienteKey !== clienteFiltroKey) return false;
       if (tramoFiltro !== "TODOS" && f.tramo !== tramoFiltro) return false;
-      if (minVal !== null && Number.isFinite(minVal) && f.saldoCorte < minVal) {
+      if (
+        minVal !== null &&
+        Number.isFinite(minVal) &&
+        f.saldoEfectivo < minVal
+      ) {
         return false;
       }
       if (q) {
@@ -350,7 +444,7 @@ function SaldosPorClienteContenido() {
       return true;
     });
   }, [
-    facturasCorte,
+    facturasEnriquecidas,
     soloConSaldo,
     clienteFiltroKey,
     tramoFiltro,
@@ -372,6 +466,8 @@ function SaldosPorClienteContenido() {
           valorOriginal: 0,
           efectoNotas: 0,
           abonosCorte: 0,
+          saldoCapital: 0,
+          moraPendiente: 0,
           saldoTotal: 0,
           porVencer: 0,
           d1_30: 0,
@@ -394,27 +490,35 @@ function SaldosPorClienteContenido() {
       item.abonosCorte = Number(
         (item.abonosCorte + f.abonosCorte).toFixed(2)
       );
-      item.saldoTotal = Number((item.saldoTotal + f.saldoCorte).toFixed(2));
+      item.saldoCapital = Number(
+        (item.saldoCapital + f.saldoCapital).toFixed(2)
+      );
+      item.moraPendiente = Number(
+        (item.moraPendiente + f.moraPendiente).toFixed(2)
+      );
+      item.saldoTotal = Number(
+        (item.saldoTotal + f.saldoEfectivo).toFixed(2)
+      );
       if (f.diasMora > item.maxDiasMora) item.maxDiasMora = f.diasMora;
 
       switch (f.tramo) {
         case "POR_VENCER":
-          item.porVencer += f.saldoCorte;
+          item.porVencer += f.saldoEfectivo;
           break;
         case "1_30":
-          item.d1_30 += f.saldoCorte;
+          item.d1_30 += f.saldoEfectivo;
           break;
         case "31_60":
-          item.d31_60 += f.saldoCorte;
+          item.d31_60 += f.saldoEfectivo;
           break;
         case "61_90":
-          item.d61_90 += f.saldoCorte;
+          item.d61_90 += f.saldoEfectivo;
           break;
         case "91_180":
-          item.d91_180 += f.saldoCorte;
+          item.d91_180 += f.saldoEfectivo;
           break;
         case "MAS_180":
-          item.mas180 += f.saldoCorte;
+          item.mas180 += f.saldoEfectivo;
           break;
       }
     }
@@ -430,25 +534,27 @@ function SaldosPorClienteContenido() {
         acc.valorOriginal += f.valorOriginal;
         acc.efectoNotas += f.efectoNotas;
         acc.abonosCorte += f.abonosCorte;
-        acc.saldoTotal += f.saldoCorte;
+        acc.saldoCapital += f.saldoCapital;
+        acc.moraPendiente += f.moraPendiente;
+        acc.saldoTotal += f.saldoEfectivo;
         switch (f.tramo) {
           case "POR_VENCER":
-            acc.porVencer += f.saldoCorte;
+            acc.porVencer += f.saldoEfectivo;
             break;
           case "1_30":
-            acc.d1_30 += f.saldoCorte;
+            acc.d1_30 += f.saldoEfectivo;
             break;
           case "31_60":
-            acc.d31_60 += f.saldoCorte;
+            acc.d31_60 += f.saldoEfectivo;
             break;
           case "61_90":
-            acc.d61_90 += f.saldoCorte;
+            acc.d61_90 += f.saldoEfectivo;
             break;
           case "91_180":
-            acc.d91_180 += f.saldoCorte;
+            acc.d91_180 += f.saldoEfectivo;
             break;
           case "MAS_180":
-            acc.mas180 += f.saldoCorte;
+            acc.mas180 += f.saldoEfectivo;
             break;
         }
         return acc;
@@ -457,6 +563,8 @@ function SaldosPorClienteContenido() {
         valorOriginal: 0,
         efectoNotas: 0,
         abonosCorte: 0,
+        saldoCapital: 0,
+        moraPendiente: 0,
         saldoTotal: 0,
         porVencer: 0,
         d1_30: 0,
@@ -468,16 +576,27 @@ function SaldosPorClienteContenido() {
     );
   }, [facturasFiltradas]);
 
-  const handleVerDetalleFactura = async (fac: FacturaCarteraCorte) => {
+  const handleVerDetalleFactura = async (fac: FacturaEnriquecida) => {
     setFacturaDetalle(fac);
     setCargandoDetalle(true);
     try {
+      const morasFac = morasEmpresa.filter(
+        (m) => String(m.factura_emitida_id) === String(fac.id)
+      );
       const res = await obtenerDetalleFacturaCartera(fac.id, empresaId);
       if (res.success) {
         setDetalleData({
           items: res.items || [],
           cobros: res.cobros || [],
           notas: res.notas || [],
+          moras: morasFac,
+        });
+      } else {
+        setDetalleData({
+          items: [],
+          cobros: [],
+          notas: [],
+          moras: morasFac,
         });
       }
     } finally {
@@ -496,6 +615,8 @@ function SaldosPorClienteContenido() {
         Valor_Original: c.valorOriginal,
         Efecto_Notas: c.efectoNotas,
         Abonos_Corte: c.abonosCorte,
+        Saldo_Capital: c.saldoCapital,
+        Mora_CxC_Pendiente: c.moraPendiente,
         Saldo_Corte: c.saldoTotal,
         Por_Vencer: c.porVencer,
         "1_a_30_Dias": c.d1_30,
@@ -515,7 +636,9 @@ function SaldosPorClienteContenido() {
         Valor_Original: f.valorOriginal,
         Efecto_Notas: f.efectoNotas,
         Abonos_Corte: f.abonosCorte,
-        Saldo_Corte: f.saldoCorte,
+        Saldo_Capital: f.saldoCapital,
+        Mora_CxC_Pendiente: f.moraPendiente,
+        Saldo_Corte: f.saldoEfectivo,
         Dias_Mora: f.diasMora,
         Tramo_Vencimiento: etiquetaTramo(f.tramo),
         Estado_Cobro: f.estadoCobro,
@@ -582,8 +705,14 @@ function SaldosPorClienteContenido() {
         };
 
         if (modoVista === "CONSOLIDADO") {
-          descargarCsv(`${archivoBase}_consolidado.csv`, filasConsolidado);
-          descargarCsv(`${archivoBase}_desglose_facturas.csv`, filasDesgloseFacturas);
+          descargarCsv(
+            `${archivoBase}_consolidado.csv`,
+            filasConsolidado
+          );
+          descargarCsv(
+            `${archivoBase}_desglose_facturas.csv`,
+            filasDesgloseFacturas
+          );
         } else {
           descargarCsv(`${archivoBase}.csv`, filasDesgloseFacturas);
         }
@@ -630,7 +759,7 @@ function SaldosPorClienteContenido() {
                 </span>
               </div>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                Saldos adeudados a fecha de corte, vencimiento por factura y exportación a Excel.
+                Saldos adeudados a fecha de corte (capital + mora CxC), vencimiento por factura y exportación a Excel.
               </p>
             </div>
           </div>
@@ -784,7 +913,7 @@ function SaldosPorClienteContenido() {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-          <div className="md:col-span-5">
+          <div className="md:col-span-4">
             <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
               Buscar Cliente (NIT / Nombre) o Factura
             </label>
@@ -814,16 +943,28 @@ function SaldosPorClienteContenido() {
             />
           </div>
 
-          <div className="md:col-span-5 flex flex-wrap items-center justify-between gap-2 pb-1">
-            <label className="inline-flex items-center gap-1.5 font-semibold cursor-pointer">
-              <input
-                type="checkbox"
-                checked={soloConSaldo}
-                onChange={(e) => setSoloConSaldo(e.target.checked)}
-                className="rounded cursor-pointer"
-              />
-              <span>Solo saldo &gt; 0</span>
-            </label>
+          <div className="md:col-span-6 flex flex-wrap items-center justify-between gap-2 pb-1">
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex items-center gap-1.5 font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={soloConSaldo}
+                  onChange={(e) => setSoloConSaldo(e.target.checked)}
+                  className="rounded cursor-pointer"
+                />
+                <span>Solo saldo &gt; 0</span>
+              </label>
+
+              <label className="inline-flex items-center gap-1.5 font-semibold text-amber-800 dark:text-amber-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={incluirMoraEnSaldo}
+                  onChange={(e) => setIncluirMoraEnSaldo(e.target.checked)}
+                  className="rounded cursor-pointer"
+                />
+                <span>Incluir mora en CxC</span>
+              </label>
+            </div>
 
             <div className="flex items-center gap-1.5">
               {clienteFiltroKey && (
@@ -869,13 +1010,21 @@ function SaldosPorClienteContenido() {
       </div>
 
       {/* RESUMEN CONSOLIDADO A FECHA DE CORTE */}
-      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2">
+      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-2">
         <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-3 rounded-2xl">
           <div className="text-[10px] font-bold uppercase text-zinc-500">
             Saldo Consolidado
           </div>
           <div className="text-sm font-extrabold font-mono text-indigo-600 mt-0.5">
             {formatoMoneda(consolidadoGeneral.saldoTotal)}
+          </div>
+        </div>
+        <div className="bg-white dark:bg-zinc-900 border border-amber-200 dark:border-amber-800/60 p-3 rounded-2xl">
+          <div className="text-[10px] font-bold uppercase text-amber-700 dark:text-amber-400">
+            Mora CxC Pend.
+          </div>
+          <div className="text-sm font-extrabold font-mono text-amber-700 dark:text-amber-300 mt-0.5">
+            {formatoMoneda(consolidadoGeneral.moraPendiente)}
           </div>
         </div>
         <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-3 rounded-2xl">
@@ -958,6 +1107,7 @@ function SaldosPorClienteContenido() {
                   <th className="py-1.5 px-3 text-right">61-90d</th>
                   <th className="py-1.5 px-3 text-right">91-180d</th>
                   <th className="py-1.5 px-3 text-right">&gt;180d</th>
+                  <th className="py-1.5 px-3 text-right">Mora CxC</th>
                   <th className="py-1.5 px-3 text-right">Saldo Corte</th>
                   <th className="py-1.5 px-3 text-center">Facturas</th>
                 </tr>
@@ -966,7 +1116,7 @@ function SaldosPorClienteContenido() {
                 {clientesConsolidados.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={10}
+                      colSpan={11}
                       className="py-6 px-3 text-center text-zinc-400"
                     >
                       {cargandoSaldos
@@ -1007,6 +1157,9 @@ function SaldosPorClienteContenido() {
                       <td className="py-1.5 px-3 text-right font-mono">
                         {formatoMoneda(c.mas180)}
                       </td>
+                      <td className="py-1.5 px-3 text-right font-mono font-semibold text-amber-700 dark:text-amber-300">
+                        {formatoMoneda(c.moraPendiente)}
+                      </td>
                       <td className="py-1.5 px-3 text-right font-mono font-bold text-indigo-600">
                         {formatoMoneda(c.saldoTotal)}
                       </td>
@@ -1038,6 +1191,8 @@ function SaldosPorClienteContenido() {
                   <th className="py-1.5 px-3">Vencimiento</th>
                   <th className="py-1.5 px-3 text-right">Días Mora</th>
                   <th className="py-1.5 px-3">Tramo</th>
+                  <th className="py-1.5 px-3 text-right">Capital</th>
+                  <th className="py-1.5 px-3 text-right">Mora CxC</th>
                   <th className="py-1.5 px-3 text-right">Saldo Corte</th>
                   <th className="py-1.5 px-3 text-center">Detalle</th>
                 </tr>
@@ -1046,7 +1201,7 @@ function SaldosPorClienteContenido() {
                 {facturasFiltradas.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={8}
+                      colSpan={10}
                       className="py-6 px-3 text-center text-zinc-400"
                     >
                       {cargandoSaldos
@@ -1087,8 +1242,14 @@ function SaldosPorClienteContenido() {
                           {etiquetaTramo(f.tramo)}
                         </span>
                       </td>
+                      <td className="py-1.5 px-3 text-right font-mono whitespace-nowrap">
+                        {formatoMoneda(f.saldoCapital)}
+                      </td>
+                      <td className="py-1.5 px-3 text-right font-mono font-semibold text-amber-700 dark:text-amber-300 whitespace-nowrap">
+                        {formatoMoneda(f.moraPendiente)}
+                      </td>
                       <td className="py-1.5 px-3 text-right font-mono font-bold whitespace-nowrap">
-                        {formatoMoneda(f.saldoCorte)}
+                        {formatoMoneda(f.saldoEfectivo)}
                       </td>
                       <td className="py-1.5 px-3 text-center">
                         <button
@@ -1112,17 +1273,24 @@ function SaldosPorClienteContenido() {
       {/* PANEL DE DETALLE ESPECÍFICO DE FACTURA */}
       {facturaDetalle && (
         <div className="bg-white dark:bg-zinc-900 border border-indigo-200 dark:border-indigo-800 p-4 rounded-2xl shadow-sm space-y-3">
-          <div className="flex items-center justify-between border-b border-zinc-100 dark:border-zinc-800 pb-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-100 dark:border-zinc-800 pb-2">
             <div className="font-bold text-zinc-800 dark:text-zinc-200">
               Detalle de Factura:{" "}
               <span className="font-mono text-indigo-600">
                 {facturaDetalle.documento}
               </span>{" "}
-              — {facturaDetalle.clienteNombre} (Saldo Corte:{" "}
+              — {facturaDetalle.clienteNombre} · Capital:{" "}
+              <span className="font-mono">
+                {formatoMoneda(facturaDetalle.saldoCapital)}
+              </span>{" "}
+              · Mora CxC:{" "}
+              <span className="font-mono text-amber-700 dark:text-amber-300">
+                {formatoMoneda(facturaDetalle.moraPendiente)}
+              </span>{" "}
+              · Total Corte:{" "}
               <span className="font-mono text-indigo-600">
-                {formatoMoneda(facturaDetalle.saldoCorte)}
+                {formatoMoneda(facturaDetalle.saldoEfectivo)}
               </span>
-              )
             </div>
             <button
               type="button"
@@ -1135,10 +1303,10 @@ function SaldosPorClienteContenido() {
 
           {cargandoDetalle ? (
             <div className="text-zinc-400 py-3">
-              Cargando detalle de factura, cobros y notas...
+              Cargando detalle de factura, cobros, notas y mora CxC...
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-[11px]">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-[11px]">
               <div className="border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 space-y-1">
                 <div className="font-bold text-zinc-700 dark:text-zinc-200">
                   Ítems ({detalleData.items.length})
@@ -1199,6 +1367,37 @@ function SaldosPorClienteContenido() {
                       </span>
                     </div>
                   ))
+                )}
+              </div>
+
+              <div className="border border-amber-200 dark:border-amber-800/70 rounded-xl p-3 space-y-1">
+                <div className="font-bold text-amber-800 dark:text-amber-300">
+                  Mora Causada CxC ({detalleData.moras.length})
+                </div>
+                {detalleData.moras.length === 0 ? (
+                  <div className="text-zinc-400">Sin mora causada.</div>
+                ) : (
+                  detalleData.moras.map((m, idx) => {
+                    const totalM =
+                      Number(m.valor_mora || 0) + Number(m.iva_mora || 0);
+                    const pendM = Math.max(
+                      0,
+                      Number((totalM - Number(m.valor_recaudado || 0)).toFixed(2))
+                    );
+                    return (
+                      <div
+                        key={String(m.id ?? idx)}
+                        className="flex justify-between gap-2"
+                      >
+                        <span className="truncate font-mono">
+                          {m.estado} ({m.fecha_desde || ""}..{m.fecha_hasta || ""})
+                        </span>
+                        <span className="font-mono font-bold text-amber-700 dark:text-amber-300 shrink-0">
+                          {formatoMoneda(pendM)}
+                        </span>
+                      </div>
+                    );
+                  })
                 )}
               </div>
             </div>
