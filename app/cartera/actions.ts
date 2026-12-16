@@ -1263,3 +1263,74 @@ export async function causarMoraNiifAction(input: {
     return { ok: false, error: msg };
   }
 }
+export async function consultarMoraPendienteCartera(params: {
+  empresaId?: number | string | null;
+  sucursalId?: number | string | null;
+  fechaCorte?: string | null;
+}): Promise<{
+  success: boolean;
+  moraPorFactura: Record<string, number>;
+  error?: string;
+}> {
+  try {
+    const supabase = getSupabaseAdmin();
+    const empId = await resolverEmpresaId(params.empresaId);
+    const sucId =
+      params.sucursalId !== null &&
+      params.sucursalId !== undefined &&
+      String(params.sucursalId).trim() !== "" &&
+      Number(params.sucursalId) > 0
+        ? Number(params.sucursalId)
+        : null;
+
+    let query = supabase
+      .from("mora_facturas_emitidas")
+      .select(
+        "factura_emitida_id, sucursal_id, fecha_hasta, valor_mora, iva_mora, valor_recaudado, estado"
+      )
+      .eq("empresa_id", empId);
+
+    if (sucId !== null) {
+      query = query.eq("sucursal_id", sucId);
+    }
+
+    const { data, error } = await query;
+    if (error) throw new Error(error.message);
+
+    const moraPorFactura: Record<string, number> = {};
+    for (const m of data || []) {
+      if (String(m.estado || "").trim().toLowerCase() === "anulada") continue;
+      const facId = String(m.factura_emitida_id ?? "")
+        .trim()
+        .toLowerCase();
+      if (!facId) continue;
+
+      const pendiente = Math.max(
+        0,
+        Number(
+          (
+            Number(m.valor_mora || 0) +
+            Number(m.iva_mora || 0) -
+            Number(m.valor_recaudado || 0)
+          ).toFixed(2)
+        )
+      );
+
+      moraPorFactura[facId] = Number(
+        ((moraPorFactura[facId] || 0) + pendiente).toFixed(2)
+      );
+    }
+
+    return {
+      success: true,
+      moraPorFactura,
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      success: false,
+      moraPorFactura: {},
+      error: msg,
+    };
+  }
+}

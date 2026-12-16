@@ -452,13 +452,19 @@ function ConstructorInformesEntesControlContenido() {
         return;
       }
 
-      const { data: perfil } = await supabase
-        .from("usuarios_perfiles")
-        .select(
-          "nombres, apellidos, email, tipo_usuario, empresa_activa, sucursal_activa"
-        )
-        .eq("id", uid)
-        .maybeSingle();
+      const [{ data: perfil }, { data: permsData }] = await Promise.all([
+        supabase
+          .from("usuarios_perfiles")
+          .select(
+            "nombres, apellidos, email, tipo_usuario, empresa_activa, sucursal_activa"
+          )
+          .eq("id", uid)
+          .maybeSingle(),
+        supabase
+          .from("usuario_permisos_tx")
+          .select("empresa_id, sucursal_id")
+          .eq("usuario_id", uid),
+      ]);
 
       const nombreCompleto =
         [perfil?.nombres, perfil?.apellidos].filter(Boolean).join(" ").trim() ||
@@ -468,16 +474,30 @@ function ConstructorInformesEntesControlContenido() {
       setUsuarioNombre(nombreCompleto.toUpperCase());
       setTipoUsuario((perfil?.tipo_usuario || "OPERADOR").toUpperCase());
 
+      const idsPermitidos = Array.from(
+        new Set(
+          (permsData || [])
+            .map((p: any) => Number(p.empresa_id))
+            .filter((n: number) => Number.isFinite(n) && n > 0)
+        )
+      );
+
       const empParam = searchParams.get("empresaId");
       const sucParam = searchParams.get("sucursalId");
 
-      const empResuelta =
+      const empCandidata =
         empParam ||
         perfil?.empresa_activa ||
         (typeof window !== "undefined"
           ? window.localStorage.getItem("empresa_activa")
           : null) ||
-        "1";
+        (idsPermitidos[0] ? String(idsPermitidos[0]) : "");
+
+      const empResuelta =
+        idsPermitidos.length > 0 &&
+        !idsPermitidos.includes(Number(empCandidata))
+          ? String(idsPermitidos[0])
+          : String(empCandidata);
 
       const sucResuelta =
         sucParam !== null
@@ -489,7 +509,13 @@ function ConstructorInformesEntesControlContenido() {
             "";
 
       const [empList, sucList] = await Promise.all([
-        supabase.from("empresas").select("*").order("id", { ascending: true }),
+        idsPermitidos.length > 0
+          ? supabase
+              .from("empresas")
+              .select("*")
+              .in("id", idsPermitidos)
+              .order("id", { ascending: true })
+          : supabase.from("empresas").select("*").order("id", { ascending: true }),
         supabase.from("sucursales").select("*").order("id", { ascending: true }),
       ]);
 
@@ -518,7 +544,9 @@ function ConstructorInformesEntesControlContenido() {
       setSucursalId(String(sucResuelta));
       setCargandoContexto(false);
 
-      await cargarDatos(String(empResuelta));
+      if (empResuelta) {
+        await cargarDatos(String(empResuelta));
+      }
     }
     init();
   }, [router, searchParams, cargarDatos]);

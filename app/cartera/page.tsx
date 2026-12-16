@@ -285,8 +285,9 @@ export default function CarteraHubPage() {
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
-              onClick={() => router.back()}
-              title="Volver"
+              onClick={() => router.push("/")}
+              title="Volver al inicio"
+              aria-label="Volver al inicio"
               className="inline-flex items-center justify-center w-9 h-9 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition cursor-pointer shrink-0"
             >
               <ArrowLeft className="w-4 h-4" />

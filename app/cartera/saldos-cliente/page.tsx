@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import {
   consultarSaldosYEdadCartera,
+  consultarMoraPendienteCartera,
   obtenerDetalleFacturaCartera,
   type FacturaCarteraCorte,
   type TramoEdadCartera,
@@ -50,6 +51,7 @@ interface ClienteConsolidado {
   valorOriginal: number;
   efectoNotas: number;
   abonosCorte: number;
+  moraPendiente: number;
   saldoTotal: number;
   porVencer: number;
   d1_30: number;
@@ -121,6 +123,22 @@ function etiquetaTramo(tramo: TramoEdadCartera): string {
   }
 }
 
+function obtenerClaveMoraFactura(
+  fac: any,
+  mapaMora: Record<string, number>
+): string | undefined {
+  const candidatos = [
+    fac?.id,
+    fac?.factura_id,
+    fac?.factura_emitida_id,
+    fac?.facturaEmitidaId,
+  ]
+    .map((v) => String(v ?? "").trim().toLowerCase())
+    .filter(Boolean);
+
+  return candidatos.find((k) => mapaMora[k] !== undefined);
+}
+
 function SaldosPorClienteContenido() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -140,6 +158,9 @@ function SaldosPorClienteContenido() {
   const [empresas, setEmpresas] = useState<EmpresaOption[]>([]);
   const [sucursales, setSucursales] = useState<SucursalOption[]>([]);
   const [facturasCorte, setFacturasCorte] = useState<FacturaCarteraCorte[]>([]);
+  const [moraPorFactura, setMoraPorFactura] = useState<Record<string, number>>(
+    {}
+  );
 
   // Filtros y vistas
   const [modoVista, setModoVista] = useState<"CONSOLIDADO" | "FACTURAS">(
@@ -182,15 +203,32 @@ function SaldosPorClienteContenido() {
       if (!empStr) return;
       setCargandoSaldos(true);
       try {
-        const res = await consultarSaldosYEdadCartera({
-          empresaId: Number(empStr),
-          sucursalId: sucStr ? Number(sucStr) : null,
-          fechaCorte: corteStr || null,
-        });
+        const empNum = Number(empStr);
+        const sucNum = sucStr ? Number(sucStr) : null;
+
+        const [res, moraRes] = await Promise.all([
+          consultarSaldosYEdadCartera({
+            empresaId: empNum,
+            sucursalId: sucNum,
+            fechaCorte: corteStr || null,
+          }),
+          consultarMoraPendienteCartera({
+            empresaId: empNum,
+            sucursalId: sucNum,
+            fechaCorte: corteStr || null,
+          }),
+        ]);
+
         if (res.success) {
           setFacturasCorte(res.facturas);
         } else {
           setFacturasCorte([]);
+        }
+
+        if (moraRes.success) {
+          setMoraPorFactura(moraRes.moraPorFactura);
+        } else {
+          setMoraPorFactura({});
         }
       } finally {
         setCargandoSaldos(false);
@@ -220,13 +258,19 @@ function SaldosPorClienteContenido() {
         return;
       }
 
-      const { data: perfil } = await supabase
-        .from("usuarios_perfiles")
-        .select(
-          "nombres, apellidos, email, tipo_usuario, empresa_activa, sucursal_activa"
-        )
-        .eq("id", uid)
-        .maybeSingle();
+      const [{ data: perfil }, { data: permsData }] = await Promise.all([
+        supabase
+          .from("usuarios_perfiles")
+          .select(
+            "nombres, apellidos, email, tipo_usuario, empresa_activa, sucursal_activa"
+          )
+          .eq("id", uid)
+          .maybeSingle(),
+        supabase
+          .from("usuario_permisos_tx")
+          .select("empresa_id, sucursal_id")
+          .eq("usuario_id", uid),
+      ]);
 
       const nombreCompleto =
         [perfil?.nombres, perfil?.apellidos].filter(Boolean).join(" ").trim() ||
@@ -236,17 +280,31 @@ function SaldosPorClienteContenido() {
       setUsuarioNombre(nombreCompleto.toUpperCase());
       setTipoUsuario((perfil?.tipo_usuario || "OPERADOR").toUpperCase());
 
+      const idsPermitidos = Array.from(
+        new Set(
+          (permsData || [])
+            .map((p: any) => Number(p.empresa_id))
+            .filter((n: number) => Number.isFinite(n) && n > 0)
+        )
+      );
+
       const empParam = searchParams.get("empresaId");
       const sucParam = searchParams.get("sucursalId");
       const corteParam = searchParams.get("fechaCorte");
 
-      const empResuelta =
+      const empCandidata =
         empParam ||
         perfil?.empresa_activa ||
         (typeof window !== "undefined"
           ? window.localStorage.getItem("empresa_activa")
           : null) ||
-        "1";
+        (idsPermitidos[0] ? String(idsPermitidos[0]) : "");
+
+      const empResuelta =
+        idsPermitidos.length > 0 &&
+        !idsPermitidos.includes(Number(empCandidata))
+          ? String(idsPermitidos[0])
+          : String(empCandidata);
 
       const sucResuelta =
         sucParam !== null
@@ -263,7 +321,13 @@ function SaldosPorClienteContenido() {
           : new Date().toISOString().slice(0, 10);
 
       const [empList, sucList] = await Promise.all([
-        supabase.from("empresas").select("*").order("id", { ascending: true }),
+        idsPermitidos.length > 0
+          ? supabase
+              .from("empresas")
+              .select("*")
+              .in("id", idsPermitidos)
+              .order("id", { ascending: true })
+          : Promise.resolve({ data: [] as any[] }),
         supabase.from("sucursales").select("*").order("id", { ascending: true }),
       ]);
 
@@ -283,21 +347,23 @@ function SaldosPorClienteContenido() {
           id: Number(s.id),
           empresa_id: Number(s.empresa_id),
           nombre: String(
-            s.nombre || s.nombre_sucursal || s.descripcion || `Sucursal #${s.id}`
+            s.nombre || s.codigo_sucursal || `Sucursal #${s.id}`
           ).trim(),
         }))
       );
 
-      setEmpresaId(String(empResuelta));
+      setEmpresaId(empResuelta);
       setSucursalId(String(sucResuelta));
       setFechaCorte(corteResuelta);
       setCargandoContexto(false);
 
-      await ejecutarConsultaSaldos(
-        String(empResuelta),
-        String(sucResuelta),
-        corteResuelta
-      );
+      if (empResuelta) {
+        await ejecutarConsultaSaldos(
+          empResuelta,
+          String(sucResuelta),
+          corteResuelta
+        );
+      }
     }
     init();
   }, [router, searchParams, ejecutarConsultaSaldos]);
@@ -326,16 +392,35 @@ function SaldosPorClienteContenido() {
     return found ? found.nombre.toUpperCase() : "SUCURSAL";
   }, [sucursales, sucursalId]);
 
+  const facturasConMora = useMemo(() => {
+    return facturasCorte.map((f) => {
+      const claveMatch = obtenerClaveMoraFactura(f, moraPorFactura);
+      const moraPendiente = Number(
+        (claveMatch ? moraPorFactura[claveMatch] : 0).toFixed(2)
+      );
+      const totalAdeudado = Number((f.saldoCorte + moraPendiente).toFixed(2));
+      return {
+        ...f,
+        moraPendiente,
+        totalAdeudado,
+      };
+    });
+  }, [facturasCorte, moraPorFactura]);
+
   const facturasFiltradas = useMemo(() => {
     const q = busqueda.trim().toLowerCase();
     const qDigits = busqueda.replace(/[^0-9]/g, "");
     const minVal = saldoMinimo.trim() !== "" ? Number(saldoMinimo) : null;
 
-    return facturasCorte.filter((f) => {
-      if (soloConSaldo && f.saldoCorte <= 0) return false;
+    return facturasConMora.filter((f) => {
+      if (soloConSaldo && f.totalAdeudado <= 0) return false;
       if (clienteFiltroKey && f.clienteKey !== clienteFiltroKey) return false;
       if (tramoFiltro !== "TODOS" && f.tramo !== tramoFiltro) return false;
-      if (minVal !== null && Number.isFinite(minVal) && f.saldoCorte < minVal) {
+      if (
+        minVal !== null &&
+        Number.isFinite(minVal) &&
+        f.totalAdeudado < minVal
+      ) {
         return false;
       }
       if (q) {
@@ -350,7 +435,7 @@ function SaldosPorClienteContenido() {
       return true;
     });
   }, [
-    facturasCorte,
+    facturasConMora,
     soloConSaldo,
     clienteFiltroKey,
     tramoFiltro,
@@ -372,6 +457,7 @@ function SaldosPorClienteContenido() {
           valorOriginal: 0,
           efectoNotas: 0,
           abonosCorte: 0,
+          moraPendiente: 0,
           saldoTotal: 0,
           porVencer: 0,
           d1_30: 0,
@@ -394,27 +480,32 @@ function SaldosPorClienteContenido() {
       item.abonosCorte = Number(
         (item.abonosCorte + f.abonosCorte).toFixed(2)
       );
-      item.saldoTotal = Number((item.saldoTotal + f.saldoCorte).toFixed(2));
+      item.moraPendiente = Number(
+        (item.moraPendiente + f.moraPendiente).toFixed(2)
+      );
+      item.saldoTotal = Number(
+        (item.saldoTotal + f.totalAdeudado).toFixed(2)
+      );
       if (f.diasMora > item.maxDiasMora) item.maxDiasMora = f.diasMora;
 
       switch (f.tramo) {
         case "POR_VENCER":
-          item.porVencer += f.saldoCorte;
+          item.porVencer += f.totalAdeudado;
           break;
         case "1_30":
-          item.d1_30 += f.saldoCorte;
+          item.d1_30 += f.totalAdeudado;
           break;
         case "31_60":
-          item.d31_60 += f.saldoCorte;
+          item.d31_60 += f.totalAdeudado;
           break;
         case "61_90":
-          item.d61_90 += f.saldoCorte;
+          item.d61_90 += f.totalAdeudado;
           break;
         case "91_180":
-          item.d91_180 += f.saldoCorte;
+          item.d91_180 += f.totalAdeudado;
           break;
         case "MAS_180":
-          item.mas180 += f.saldoCorte;
+          item.mas180 += f.totalAdeudado;
           break;
       }
     }
@@ -430,25 +521,26 @@ function SaldosPorClienteContenido() {
         acc.valorOriginal += f.valorOriginal;
         acc.efectoNotas += f.efectoNotas;
         acc.abonosCorte += f.abonosCorte;
-        acc.saldoTotal += f.saldoCorte;
+        acc.moraPendiente += f.moraPendiente;
+        acc.saldoTotal += f.totalAdeudado;
         switch (f.tramo) {
           case "POR_VENCER":
-            acc.porVencer += f.saldoCorte;
+            acc.porVencer += f.totalAdeudado;
             break;
           case "1_30":
-            acc.d1_30 += f.saldoCorte;
+            acc.d1_30 += f.totalAdeudado;
             break;
           case "31_60":
-            acc.d31_60 += f.saldoCorte;
+            acc.d31_60 += f.totalAdeudado;
             break;
           case "61_90":
-            acc.d61_90 += f.saldoCorte;
+            acc.d61_90 += f.totalAdeudado;
             break;
           case "91_180":
-            acc.d91_180 += f.saldoCorte;
+            acc.d91_180 += f.totalAdeudado;
             break;
           case "MAS_180":
-            acc.mas180 += f.saldoCorte;
+            acc.mas180 += f.totalAdeudado;
             break;
         }
         return acc;
@@ -457,6 +549,7 @@ function SaldosPorClienteContenido() {
         valorOriginal: 0,
         efectoNotas: 0,
         abonosCorte: 0,
+        moraPendiente: 0,
         saldoTotal: 0,
         porVencer: 0,
         d1_30: 0,
@@ -496,6 +589,7 @@ function SaldosPorClienteContenido() {
         Valor_Original: c.valorOriginal,
         Efecto_Notas: c.efectoNotas,
         Abonos_Corte: c.abonosCorte,
+        Mora_Pendiente: c.moraPendiente,
         Saldo_Corte: c.saldoTotal,
         Por_Vencer: c.porVencer,
         "1_a_30_Dias": c.d1_30,
@@ -515,7 +609,8 @@ function SaldosPorClienteContenido() {
         Valor_Original: f.valorOriginal,
         Efecto_Notas: f.efectoNotas,
         Abonos_Corte: f.abonosCorte,
-        Saldo_Corte: f.saldoCorte,
+        Mora_Pendiente: f.moraPendiente,
+        Saldo_Corte: f.totalAdeudado,
         Dias_Mora: f.diasMora,
         Tramo_Vencimiento: etiquetaTramo(f.tramo),
         Estado_Cobro: f.estadoCobro,
@@ -583,7 +678,10 @@ function SaldosPorClienteContenido() {
 
         if (modoVista === "CONSOLIDADO") {
           descargarCsv(`${archivoBase}_consolidado.csv`, filasConsolidado);
-          descargarCsv(`${archivoBase}_desglose_facturas.csv`, filasDesgloseFacturas);
+          descargarCsv(
+            `${archivoBase}_desglose_facturas.csv`,
+            filasDesgloseFacturas
+          );
         } else {
           descargarCsv(`${archivoBase}.csv`, filasDesgloseFacturas);
         }
@@ -869,13 +967,21 @@ function SaldosPorClienteContenido() {
       </div>
 
       {/* RESUMEN CONSOLIDADO A FECHA DE CORTE */}
-      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2">
+      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-2">
         <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-3 rounded-2xl">
           <div className="text-[10px] font-bold uppercase text-zinc-500">
             Saldo Consolidado
           </div>
           <div className="text-sm font-extrabold font-mono text-indigo-600 mt-0.5">
             {formatoMoneda(consolidadoGeneral.saldoTotal)}
+          </div>
+        </div>
+        <div className="bg-white dark:bg-zinc-900 border border-amber-200 dark:border-amber-800/60 p-3 rounded-2xl">
+          <div className="text-[10px] font-bold uppercase text-amber-700 dark:text-amber-400">
+            Mora Pendiente
+          </div>
+          <div className="text-sm font-extrabold font-mono text-amber-700 dark:text-amber-300 mt-0.5">
+            {formatoMoneda(consolidadoGeneral.moraPendiente)}
           </div>
         </div>
         <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-3 rounded-2xl">
@@ -958,6 +1064,7 @@ function SaldosPorClienteContenido() {
                   <th className="py-1.5 px-3 text-right">61-90d</th>
                   <th className="py-1.5 px-3 text-right">91-180d</th>
                   <th className="py-1.5 px-3 text-right">&gt;180d</th>
+                  <th className="py-1.5 px-3 text-right">Mora</th>
                   <th className="py-1.5 px-3 text-right">Saldo Corte</th>
                   <th className="py-1.5 px-3 text-center">Facturas</th>
                 </tr>
@@ -966,7 +1073,7 @@ function SaldosPorClienteContenido() {
                 {clientesConsolidados.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={10}
+                      colSpan={11}
                       className="py-6 px-3 text-center text-zinc-400"
                     >
                       {cargandoSaldos
@@ -1007,6 +1114,9 @@ function SaldosPorClienteContenido() {
                       <td className="py-1.5 px-3 text-right font-mono">
                         {formatoMoneda(c.mas180)}
                       </td>
+                      <td className="py-1.5 px-3 text-right font-mono font-semibold text-amber-700 dark:text-amber-300">
+                        {formatoMoneda(c.moraPendiente)}
+                      </td>
                       <td className="py-1.5 px-3 text-right font-mono font-bold text-indigo-600">
                         {formatoMoneda(c.saldoTotal)}
                       </td>
@@ -1038,6 +1148,7 @@ function SaldosPorClienteContenido() {
                   <th className="py-1.5 px-3">Vencimiento</th>
                   <th className="py-1.5 px-3 text-right">Días Mora</th>
                   <th className="py-1.5 px-3">Tramo</th>
+                  <th className="py-1.5 px-3 text-right">Mora</th>
                   <th className="py-1.5 px-3 text-right">Saldo Corte</th>
                   <th className="py-1.5 px-3 text-center">Detalle</th>
                 </tr>
@@ -1046,7 +1157,7 @@ function SaldosPorClienteContenido() {
                 {facturasFiltradas.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={8}
+                      colSpan={9}
                       className="py-6 px-3 text-center text-zinc-400"
                     >
                       {cargandoSaldos
@@ -1087,8 +1198,11 @@ function SaldosPorClienteContenido() {
                           {etiquetaTramo(f.tramo)}
                         </span>
                       </td>
+                      <td className="py-1.5 px-3 text-right font-mono font-semibold text-amber-700 dark:text-amber-300 whitespace-nowrap">
+                        {formatoMoneda(f.moraPendiente)}
+                      </td>
                       <td className="py-1.5 px-3 text-right font-mono font-bold whitespace-nowrap">
-                        {formatoMoneda(f.saldoCorte)}
+                        {formatoMoneda(f.totalAdeudado)}
                       </td>
                       <td className="py-1.5 px-3 text-center">
                         <button
@@ -1118,9 +1232,30 @@ function SaldosPorClienteContenido() {
               <span className="font-mono text-indigo-600">
                 {facturaDetalle.documento}
               </span>{" "}
-              — {facturaDetalle.clienteNombre} (Saldo Corte:{" "}
+              — {facturaDetalle.clienteNombre} (Mora:{" "}
+              <span className="font-mono text-amber-700 dark:text-amber-300">
+                {formatoMoneda(
+                  (() => {
+                    const k = obtenerClaveMoraFactura(
+                      facturaDetalle,
+                      moraPorFactura
+                    );
+                    return k ? moraPorFactura[k] : 0;
+                  })()
+                )}
+              </span>{" "}
+              · Saldo Corte:{" "}
               <span className="font-mono text-indigo-600">
-                {formatoMoneda(facturaDetalle.saldoCorte)}
+                {formatoMoneda(
+                  facturaDetalle.saldoCorte +
+                    (() => {
+                      const k = obtenerClaveMoraFactura(
+                        facturaDetalle,
+                        moraPorFactura
+                      );
+                      return k ? moraPorFactura[k] : 0;
+                    })()
+                )}
               </span>
               )
             </div>
