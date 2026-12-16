@@ -3,6 +3,11 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { createClient } from "@supabase/supabase-js";
 import { getEmpresasPermitidas } from "@/app/actions/accionesEmpresas";
+import {
+  obtenerClasesDocumentoServer,
+  guardarClaseDocumentoServer,
+  eliminarClaseDocumentoServer,
+} from "./actions";
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 
@@ -36,7 +41,11 @@ export default function ClasesDocumentoPage() {
   const [loadingEmpresas, setLoadingEmpresas] = useState<boolean>(true);
   const [empresaId, setEmpresaId] = useState<string>(() => {
     if (typeof window !== "undefined") {
-      return localStorage.getItem("empresa_activa") || localStorage.getItem("empresa_id") || "";
+      return (
+        localStorage.getItem("empresa_activa") ||
+        localStorage.getItem("empresa_id") ||
+        ""
+      );
     }
     return "";
   });
@@ -77,7 +86,11 @@ export default function ClasesDocumentoPage() {
             .eq("usuario_id", userId);
 
           const empresaIds = Array.from(
-            new Set((permisosTx || []).map((p: any) => String(p.empresa_id)).filter(Boolean))
+            new Set(
+              (permisosTx || [])
+                .map((p: any) => String(p.empresa_id))
+                .filter(Boolean)
+            )
           );
 
           if (empresaIds.length > 0) {
@@ -110,13 +123,17 @@ export default function ClasesDocumentoPage() {
           const cookieEmpresa = document.cookie
             .split("; ")
             .find((row) => row.startsWith("empresa_activa="));
-          const empresaGuardadaCookie = cookieEmpresa ? cookieEmpresa.split("=")[1] : null;
+          const empresaGuardadaCookie = cookieEmpresa
+            ? cookieEmpresa.split("=")[1]
+            : null;
           const empresaGuardadaLocal =
             typeof window !== "undefined"
-              ? localStorage.getItem("empresa_activa") || localStorage.getItem("empresa_id")
+              ? localStorage.getItem("empresa_activa") ||
+                localStorage.getItem("empresa_id")
               : null;
 
-          const empresaIdParaSeleccionar = empresaGuardadaLocal || empresaGuardadaCookie;
+          const empresaIdParaSeleccionar =
+            empresaGuardadaLocal || empresaGuardadaCookie;
           const existeEmpresa = listaEmpresas.some(
             (emp: Empresa) => String(emp.id) === String(empresaIdParaSeleccionar)
           );
@@ -195,14 +212,9 @@ export default function ClasesDocumentoPage() {
     if (!empresaId) return;
     setLoading(true);
 
-    const { data, error } = await supabase
-      .from("clases_documento")
-      .select("*")
-      .eq("empresa_id", empresaId)
-      .order("codigo_clase", { ascending: true });
-
-    if (!error && data) {
-      setClases(data);
+    const res = await obtenerClasesDocumentoServer(empresaId);
+    if (res.success && Array.isArray(res.data)) {
+      setClases(res.data);
     } else {
       setClases([]);
     }
@@ -237,43 +249,34 @@ export default function ClasesDocumentoPage() {
 
   const guardarClase = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!empresaId || !codigoClase || !nombreClase) {
+    if (!empresaId || !codigoClase.trim() || !nombreClase.trim()) {
       alert("Por favor completa los campos requeridos.");
       return;
     }
 
     setGuardando(true);
     try {
-      if (claseEditar) {
-        const { error } = await supabase
-          .from("clases_documento")
-          .update({
-            codigo_clase: codigoClase,
-            nombre_clase: nombreClase,
-            descripcion: descripcion || null,
-            afecta_caja_bancos: afectaCajaBancos,
-            estado: estado,
-          })
-          .eq("id", claseEditar.id);
+      const res = await guardarClaseDocumentoServer({
+        id: claseEditar ? claseEditar.id : null,
+        empresaId,
+        codigo_clase: codigoClase.trim(),
+        nombre_clase: nombreClase.trim(),
+        descripcion: descripcion.trim() || undefined,
+        afecta_caja_bancos: afectaCajaBancos,
+        estado,
+      });
 
-        if (error) throw error;
-      } else {
-        const { error } = await supabase.from("clases_documento").insert({
-          empresa_id: empresaId,
-          codigo_clase: codigoClase,
-          nombre_clase: nombreClase,
-          descripcion: descripcion || null,
-          afecta_caja_bancos: afectaCajaBancos,
-          estado: estado,
-        });
-
-        if (error) throw error;
+      if (!res.success) {
+        alert(res.error || "Error al guardar la clase de documento.");
+        return;
       }
 
       setModalAbierto(false);
-      cargarClases();
+      await cargarClases();
     } catch (err: any) {
-      alert("Error al guardar la clase de documento: " + (err.message || err));
+      alert(
+        "Error al guardar la clase de documento: " + (err?.message || String(err))
+      );
     } finally {
       setGuardando(false);
     }
@@ -285,13 +288,20 @@ export default function ClasesDocumentoPage() {
       return;
     }
 
-    if (!confirm(`¿Estás seguro de eliminar la clase "${clase.nombre_clase}"?`)) return;
+    if (
+      !confirm(`¿Estás seguro de eliminar la clase "${clase.nombre_clase}"?`)
+    ) {
+      return;
+    }
 
-    const { error } = await supabase.from("clases_documento").delete().eq("id", clase.id);
-    if (!error) {
-      cargarClases();
+    const res = await eliminarClaseDocumentoServer(clase.id, empresaId);
+    if (res.success) {
+      await cargarClases();
     } else {
-      alert("No se pudo eliminar la clase de documento (puede estar protegida por el trigger del sistema).");
+      alert(
+        res.error ||
+          "No se pudo eliminar la clase de documento (puede estar protegida o tener movimientos asociados)."
+      );
     }
   };
 
@@ -321,7 +331,9 @@ export default function ClasesDocumentoPage() {
 
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-xl shadow-2xs">
-            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Empresa:</span>
+            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+              Empresa:
+            </span>
             <select
               value={empresaId}
               onChange={(e) => handleCambioEmpresa(e.target.value)}
@@ -335,10 +347,13 @@ export default function ClasesDocumentoPage() {
                 <option value="">Sin empresas asignadas</option>
               ) : (
                 <>
-                  {empresas.length !== 1 && <option value="">-- Seleccione una Empresa --</option>}
+                  {empresas.length !== 1 && (
+                    <option value="">-- Seleccione una Empresa --</option>
+                  )}
                   {empresas.map((emp) => (
                     <option key={emp.id} value={String(emp.id)}>
-                      {emp.razon_social || emp.nombre_comercial || emp.nombre} ({emp.nit || emp.nit_identificacion || ""})
+                      {emp.razon_social || emp.nombre_comercial || emp.nombre} (
+                      {emp.nit || emp.nit_identificacion || ""})
                     </option>
                   ))}
                 </>
@@ -360,9 +375,13 @@ export default function ClasesDocumentoPage() {
       {/* Tabla con diseño limpio y refinado */}
       <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden shadow-sm">
         {loading ? (
-          <div className="p-12 text-center text-slate-400 text-xs">Cargando clases de documento...</div>
+          <div className="p-12 text-center text-slate-400 text-xs">
+            Cargando clases de documento...
+          </div>
         ) : clases.length === 0 ? (
-          <div className="p-12 text-center text-slate-400 text-xs">No hay clases de documento registradas para esta empresa.</div>
+          <div className="p-12 text-center text-slate-400 text-xs">
+            No hay clases de documento registradas para esta empresa.
+          </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs text-slate-600 border-collapse">
@@ -379,22 +398,49 @@ export default function ClasesDocumentoPage() {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {clases.map((c) => (
-                  <tr key={c.id} className="hover:bg-slate-50/60 transition group">
-                    <td className="py-2.5 px-4 font-mono font-bold text-slate-900">{c.codigo_clase}</td>
-                    <td className="py-2.5 px-4 font-semibold text-slate-800">{c.nombre_clase}</td>
-                    <td className="py-2.5 px-4 text-slate-500 max-w-xs truncate">{c.descripcion || "—"}</td>
+                  <tr
+                    key={c.id}
+                    className="hover:bg-slate-50/60 transition group"
+                  >
+                    <td className="py-2.5 px-4 font-mono font-bold text-slate-900">
+                      {c.codigo_clase}
+                    </td>
+                    <td className="py-2.5 px-4 font-semibold text-slate-800">
+                      {c.nombre_clase}
+                    </td>
+                    <td className="py-2.5 px-4 text-slate-500 max-w-xs truncate">
+                      {c.descripcion || "—"}
+                    </td>
                     <td className="py-2.5 px-4 text-center">
-                      <span className={`inline-flex items-center px-2 py-0.5 text-[10px] font-bold rounded-md ${c.afecta_caja_bancos ? "bg-emerald-50 text-emerald-700 border border-emerald-200/60" : "bg-slate-100 text-slate-400"}`}>
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 text-[10px] font-bold rounded-md ${
+                          c.afecta_caja_bancos
+                            ? "bg-emerald-50 text-emerald-700 border border-emerald-200/60"
+                            : "bg-slate-100 text-slate-400"
+                        }`}
+                      >
                         {c.afecta_caja_bancos ? "Sí" : "No"}
                       </span>
                     </td>
                     <td className="py-2.5 px-4 text-center">
-                      <span className={`inline-flex items-center px-2 py-0.5 text-[10px] font-bold rounded-md ${c.es_sistema ? "bg-indigo-50 text-indigo-700 border border-indigo-200/60" : "bg-slate-100 text-slate-400"}`}>
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 text-[10px] font-bold rounded-md ${
+                          c.es_sistema
+                            ? "bg-indigo-50 text-indigo-700 border border-indigo-200/60"
+                            : "bg-slate-100 text-slate-400"
+                        }`}
+                      >
                         {c.es_sistema ? "Sistema" : "Manual"}
                       </span>
                     </td>
                     <td className="py-2.5 px-4 text-center">
-                      <span className={`inline-flex items-center px-2 py-0.5 text-[10px] font-bold rounded-md ${c.estado === "Inactiva" ? "bg-rose-50 text-rose-700 border border-rose-200/60" : "bg-emerald-50 text-emerald-700 border border-emerald-200/60"}`}>
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 text-[10px] font-bold rounded-md ${
+                          c.estado === "Inactiva"
+                            ? "bg-rose-50 text-rose-700 border border-rose-200/60"
+                            : "bg-emerald-50 text-emerald-700 border border-emerald-200/60"
+                        }`}
+                      >
                         {c.estado || "Activa"}
                       </span>
                     </td>
@@ -431,15 +477,24 @@ export default function ClasesDocumentoPage() {
           <div className="bg-white border border-slate-200 rounded-2xl shadow-xl max-w-md w-full p-6 space-y-4">
             <div className="flex justify-between items-center border-b border-slate-100 pb-3">
               <h3 className="font-bold text-slate-900 text-sm">
-                {claseEditar ? "Editar Clase de Documento" : "Nueva Clase de Documento"}
+                {claseEditar
+                  ? "Editar Clase de Documento"
+                  : "Nueva Clase de Documento"}
               </h3>
-              <button onClick={() => setModalAbierto(false)} className="text-slate-400 hover:text-slate-600 font-bold cursor-pointer text-sm">✕</button>
+              <button
+                onClick={() => setModalAbierto(false)}
+                className="text-slate-400 hover:text-slate-600 font-bold cursor-pointer text-sm"
+              >
+                ✕
+              </button>
             </div>
 
             <form onSubmit={guardarClase} className="space-y-3.5">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">Código Clase *</label>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                    Código Clase *
+                  </label>
                   <input
                     type="text"
                     required
@@ -452,10 +507,14 @@ export default function ClasesDocumentoPage() {
                 </div>
 
                 <div>
-                  <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">Estado</label>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                    Estado
+                  </label>
                   <select
                     value={estado}
-                    onChange={(e) => setEstado(e.target.value as "Activa" | "Inactiva")}
+                    onChange={(e) =>
+                      setEstado(e.target.value as "Activa" | "Inactiva")
+                    }
                     className="w-full border border-slate-200 rounded-xl px-3 py-2 text-xs outline-none bg-slate-50/50 font-medium focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
                   >
                     <option value="Activa">Activa</option>
@@ -465,7 +524,9 @@ export default function ClasesDocumentoPage() {
               </div>
 
               <div>
-                <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">Nombre de la Clase *</label>
+                <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                  Nombre de la Clase *
+                </label>
                 <input
                   type="text"
                   required
@@ -478,7 +539,9 @@ export default function ClasesDocumentoPage() {
               </div>
 
               <div>
-                <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">Descripción</label>
+                <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                  Descripción
+                </label>
                 <textarea
                   rows={2}
                   value={descripcion}
@@ -496,14 +559,27 @@ export default function ClasesDocumentoPage() {
                   onChange={(e) => setAfectaCajaBancos(e.target.checked)}
                   className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 h-4 w-4 cursor-pointer"
                 />
-                <label htmlFor="afecta_caja" className="text-[11px] font-semibold text-slate-700 cursor-pointer select-none">
+                <label
+                  htmlFor="afecta_caja"
+                  className="text-[11px] font-semibold text-slate-700 cursor-pointer select-none"
+                >
                   Afecta Caja y Bancos (Movimientos de Tesorería)
                 </label>
               </div>
 
               <div className="flex justify-end space-x-2 pt-3 border-t border-slate-100">
-                <button type="button" onClick={() => setModalAbierto(false)} className="px-4 py-2 border border-slate-200 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer transition">Cancelar</button>
-                <button type="submit" disabled={guardando} className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold shadow-sm shadow-indigo-200 cursor-pointer transition disabled:opacity-50">
+                <button
+                  type="button"
+                  onClick={() => setModalAbierto(false)}
+                  className="px-4 py-2 border border-slate-200 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer transition"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={guardando}
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold shadow-sm shadow-indigo-200 cursor-pointer transition disabled:opacity-50"
+                >
                   {guardando ? "Guardando..." : "Guardar Clase"}
                 </button>
               </div>

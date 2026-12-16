@@ -18,6 +18,8 @@ import {
   crearTerceroAction,
   actualizarTerceroAction,
   eliminarTerceroAction,
+  obtenerConceptosRetencionTerceroAction,
+  obtenerBancosNacionalesAction,
 } from './actions'
 import { createClient } from '@supabase/supabase-js'
 
@@ -28,18 +30,29 @@ interface Empresa {
   nombre?: string;
 }
 
+interface BancoNacional {
+  id: number | string;
+  codigo?: string | null;
+  nombre: string;
+}
+
 interface ConceptoRetencion {
   id: string | number;
+  anio?: number;
   tipo_retencion?: string;
+  tipo_normalizado?: string;
   concepto?: string;
   descripcion?: string;
   tarifa?: number | string;
   codigo?: string;
+  codigo_municipio?: string;
+  etiqueta?: string;
 }
 
 interface Tercero {
   id?: string | number;
   empresa_id?: string | number;
+  created_at?: string;
   tipo_persona?: 'JURIDICA' | 'NATURAL';
   tipo_documento?: string;
   numero_identificacion?: string;
@@ -71,19 +84,61 @@ interface Tercero {
   es_proveedor?: boolean;
   es_empleado?: boolean;
   es_arrendador?: boolean;
+  limite_deuda?: number | string | null;
+  banco_id?: number | string | null;
+  numero_cuenta_pago?: string | null;
   estado?: 'ACTIVO' | 'INACTIVO';
+}
+
+function formatearMiles(valor: string | number | null | undefined): string {
+  if (valor === null || valor === undefined) return ''
+  const digitos = String(valor).replace(/\D/g, '')
+  if (!digitos) return ''
+  return Number(digitos).toLocaleString('es-CO')
+}
+
+function parsearNumeroSinFormato(valorFormateado: string | number | null | undefined): number | null {
+  if (valorFormateado === null || valorFormateado === undefined) return null
+  const digitos = String(valorFormateado).replace(/\D/g, '')
+  if (!digitos) return null
+  const num = Number(digitos)
+  return Number.isFinite(num) ? num : null
+}
+
+function obtenerAnioCreacion(createdAt?: string): number {
+  if (createdAt) {
+    const fecha = new Date(createdAt)
+    if (!Number.isNaN(fecha.getTime())) {
+      return fecha.getFullYear()
+    }
+    const match = createdAt.match(/^(\d{4})/)
+    if (match) return Number(match[1])
+  }
+  return new Date().getFullYear()
+}
+
+function formatearTarifa(tarifaRaw: number | string | undefined, esIca = false): string {
+  const n = Number(tarifaRaw ?? 0)
+  if (!Number.isFinite(n)) return esIca ? '0.00‰' : '0.00%'
+  if (esIca) {
+    const valorPermil = n > 0 && n < 0.1 ? n * 1000 : n
+    return `${valorPermil.toFixed(2)}‰`
+  }
+  const valorPct = n > 0 && n < 1 ? n * 100 : n
+  return `${valorPct.toFixed(2)}%`
 }
 
 export default function TercerosPage() {
   const [isMounted, setIsMounted] = useState<boolean>(false)
   const [empresas, setEmpresas] = useState<Empresa[]>([])
-  
+  const [bancos, setBancos] = useState<BancoNacional[]>([])
+
   const [empresaId, setEmpresaId] = useState<string>(() => {
     if (typeof window !== "undefined") {
-      return localStorage.getItem("empresa_activa") || "";
+      return localStorage.getItem("empresa_activa") || ""
     }
-    return "";
-  });
+    return ""
+  })
 
   const [todosLosTerceros, setTodosLosTerceros] = useState<Tercero[]>([])
   const [cargando, setCargando] = useState<boolean>(false)
@@ -132,125 +187,135 @@ export default function TercerosPage() {
     es_proveedor: false,
     es_empleado: false,
     es_arrendador: false,
+    limite_deuda: '',
+    banco_id: '',
+    numero_cuenta_pago: '',
     estado: 'ACTIVO',
   })
 
   useEffect(() => {
     setIsMounted(true)
-    async function sincronizarEmpresas() {
-      const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
-      const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
-      if (!supabaseUrl || !supabaseAnonKey) return;
 
-      const supabase = createClient(supabaseUrl, supabaseAnonKey);
+    async function cargarBancos() {
+      const resBancos = await obtenerBancosNacionalesAction()
+      if (resBancos?.exito) {
+        setBancos(resBancos.bancos || [])
+      }
+    }
+    cargarBancos()
+
+    async function sincronizarEmpresas() {
+      const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || ""
+      const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || ""
+      if (!supabaseUrl || !supabaseAnonKey) return
+
+      const supabase = createClient(supabaseUrl, supabaseAnonKey)
 
       try {
-        const { data: authData } = await supabase.auth.getSession();
-        const userId = authData?.session?.user?.id;
-        if (!userId) return;
+        const { data: authData } = await supabase.auth.getSession()
+        const userId = authData?.session?.user?.id
+        if (!userId) return
 
         const { data: permisosTx } = await supabase
           .from("usuario_permisos_tx")
           .select("empresa_id")
-          .eq("usuario_id", userId);
+          .eq("usuario_id", userId)
 
-        if (!permisosTx || permisosTx.length === 0) return;
+        if (!permisosTx || permisosTx.length === 0) return
 
-        const empresaIds = Array.from(new Set(permisosTx.map((p: any) => p.empresa_id).filter(Boolean)));
-        if (empresaIds.length === 0) return;
+        const empresaIds = Array.from(new Set(permisosTx.map((p: any) => p.empresa_id).filter(Boolean)))
+        if (empresaIds.length === 0) return
 
         const { data: listaEmpresas } = await supabase
           .from("empresas")
           .select("id, razon_social, nombre_comercial")
           .in("id", empresaIds)
-          .order("razon_social", { ascending: true });
+          .order("razon_social", { ascending: true })
 
         if (listaEmpresas && listaEmpresas.length > 0) {
-          setEmpresas(listaEmpresas);
+          setEmpresas(listaEmpresas)
 
-          const empresaActualVal = localStorage.getItem("empresa_activa");
+          const empresaActualVal = localStorage.getItem("empresa_activa")
           if (!empresaActualVal || !listaEmpresas.some(e => String(e.id) === empresaActualVal)) {
-            const primeraId = String(listaEmpresas[0].id);
-            setEmpresaId(primeraId);
-            localStorage.setItem("empresa_activa", primeraId);
+            const primeraId = String(listaEmpresas[0].id)
+            setEmpresaId(primeraId)
+            localStorage.setItem("empresa_activa", primeraId)
           } else {
-            setEmpresaId(empresaActualVal);
+            setEmpresaId(empresaActualVal)
           }
         }
       } catch (err) {
-        console.error("Error al sincronizar empresas en terceros:", err);
+        console.error("Error al sincronizar empresas en terceros:", err)
       }
     }
 
-    sincronizarEmpresas();
+    sincronizarEmpresas()
   }, [])
+
+  const cargarConceptosRetencion = async (idEmpresa: string | number, anioCreacion?: number) => {
+    try {
+      const anioObjetivo = anioCreacion || new Date().getFullYear()
+      const res = await obtenerConceptosRetencionTerceroAction({
+        empresaId: idEmpresa,
+        anio: anioObjetivo,
+      })
+      if (res && res.exito) {
+        setConceptosRetencion(res.retenciones || [])
+      } else {
+        setConceptosRetencion([])
+      }
+    } catch (err) {
+      console.error('Error al cargar conceptos de retención:', err)
+      setConceptosRetencion([])
+    }
+  }
 
   useEffect(() => {
     if (isMounted && empresaId) {
       setTodosLosTerceros([])
       setHasBuscado(false)
       setPaginaActual(1)
-      cargarConceptosRetencion(empresaId)
+      cargarConceptosRetencion(empresaId, new Date().getFullYear())
     }
   }, [empresaId, isMounted])
 
-  const cargarConceptosRetencion = async (idEmpresa: string | number) => {
-    try {
-      const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
-      const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
-      if (!supabaseUrl || !supabaseAnonKey) return;
-      const supabase = createClient(supabaseUrl, supabaseAnonKey);
+  const handleCambiarEmpresa = async (nuevaEmpresaId: string) => {
+    setEmpresaId(nuevaEmpresaId)
+    localStorage.setItem("empresa_activa", nuevaEmpresaId)
 
-      const { data, error } = await supabase
-        .from('conceptos_retencion')
-        .select('*')
-        .eq('empresa_id', idEmpresa);
+    const empresaObj = empresas.find(e => String(e.id) === String(nuevaEmpresaId))
+    if (empresaObj) {
+      localStorage.setItem("empresa_activa_nombre", empresaObj.razon_social || empresaObj.nombre_comercial || "")
+    }
+    document.cookie = `empresa_activa=${nuevaEmpresaId}; path=/; max-age=86400; SameSite=Lax`
 
-      if (!error && data) {
-        setConceptosRetencion(data);
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || ""
+    const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || ""
+    if (supabaseUrl && supabaseAnonKey) {
+      const supabase = createClient(supabaseUrl, supabaseAnonKey)
+      const { data: authData } = await supabase.auth.getSession()
+      const userId = authData?.session?.user?.id
+      if (userId) {
+        supabase.from("usuarios_perfiles").update({ empresa_activa: nuevaEmpresaId }).eq("id", userId).then()
       }
-    } catch (err) {
-      console.error('Error al cargar conceptos de retención:', err)
     }
   }
 
-  const handleCambiarEmpresa = async (nuevaEmpresaId: string) => {
-    setEmpresaId(nuevaEmpresaId);
-    localStorage.setItem("empresa_activa", nuevaEmpresaId);
-
-    const empresaObj = empresas.find(e => String(e.id) === String(nuevaEmpresaId));
-    if (empresaObj) {
-      localStorage.setItem("empresa_activa_nombre", empresaObj.razon_social || empresaObj.nombre_comercial || "");
-    }
-    document.cookie = `empresa_activa=${nuevaEmpresaId}; path=/; max-age=86400; SameSite=Lax`;
-
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
-    const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
-    if (supabaseUrl && supabaseAnonKey) {
-      const supabase = createClient(supabaseUrl, supabaseAnonKey);
-      const { data: authData } = await supabase.auth.getSession();
-      const userId = authData?.session?.user?.id;
-      if (userId) {
-        supabase.from("usuarios_perfiles").update({ empresa_activa: nuevaEmpresaId }).eq("id", userId).then();
-      }
-    }
-  };
-
   const conceptosRenta = useMemo(() => {
     return conceptosRetencion.filter(
-      (c) => (c.tipo_retencion || '').toUpperCase() === 'RENTA'
+      (c) => (c.tipo_normalizado || c.tipo_retencion || '').toUpperCase().includes('RENTA')
     )
   }, [conceptosRetencion])
 
   const conceptosIva = useMemo(() => {
     return conceptosRetencion.filter(
-      (c) => (c.tipo_retencion || '').toUpperCase() === 'IVA'
+      (c) => (c.tipo_normalizado || c.tipo_retencion || '').toUpperCase().includes('IVA')
     )
   }, [conceptosRetencion])
 
   const conceptosIca = useMemo(() => {
     return conceptosRetencion.filter(
-      (c) => (c.tipo_retencion || '').toUpperCase() === 'ICA'
+      (c) => (c.tipo_normalizado || c.tipo_retencion || '').toUpperCase().includes('ICA')
     )
   }, [conceptosRetencion])
 
@@ -340,6 +405,9 @@ export default function TercerosPage() {
         es_cliente: false,
         es_proveedor: false,
         es_arrendador: false,
+        limite_deuda: '',
+        banco_id: '',
+        numero_cuenta_pago: '',
       }
     })
   }
@@ -357,6 +425,14 @@ export default function TercerosPage() {
 
     if (name === 'dv') {
       valorFinal = value.replace(/\D/g, '').slice(0, 1)
+    }
+
+    if (name === 'limite_deuda') {
+      valorFinal = formatearMiles(value)
+    }
+
+    if (name === 'numero_cuenta_pago') {
+      valorFinal = value.replace(/[^0-9-]/g, '').slice(0, 30)
     }
 
     if (['codigo_ciiu', 'codigo_ciiu_2', 'codigo_ciiu_3', 'codigo_ciiu_4'].includes(name)) {
@@ -378,6 +454,21 @@ export default function TercerosPage() {
     }
 
     let nuevoEstado: Tercero = { ...formulario, [name]: valorFinal }
+
+    if (name === 'es_cliente' && !checked) {
+      nuevoEstado.limite_deuda = ''
+    }
+
+    const soloCliente =
+      !!nuevoEstado.es_cliente &&
+      !nuevoEstado.es_proveedor &&
+      !nuevoEstado.es_empleado &&
+      !nuevoEstado.es_arrendador
+
+    if (soloCliente) {
+      nuevoEstado.banco_id = ''
+      nuevoEstado.numero_cuenta_pago = ''
+    }
 
     if (name === 'numero_identificacion') {
       if (formulario.tipo_persona === 'JURIDICA' || nuevoEstado.tipo_documento === '31') {
@@ -411,16 +502,16 @@ export default function TercerosPage() {
 
     if (codigo.trim().length === 5) {
       try {
-        const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
-        const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
-        if (!supabaseUrl || !supabaseAnonKey) return;
-        const supabase = createClient(supabaseUrl, supabaseAnonKey);
+        const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || ""
+        const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || ""
+        if (!supabaseUrl || !supabaseAnonKey) return
+        const supabase = createClient(supabaseUrl, supabaseAnonKey)
 
         const { data, error } = await supabase
           .from('municipios_dane')
           .select('municipio, departamento')
           .eq('codigo_dane', codigo.trim())
-          .maybeSingle();
+          .maybeSingle()
 
         if (!error && data) {
           setFormulario((prev) => ({
@@ -443,6 +534,7 @@ export default function TercerosPage() {
 
   const abrirModalNuevo = () => {
     setMensajeForm({ tipo: '', texto: '' })
+    if (empresaId) cargarConceptosRetencion(empresaId, new Date().getFullYear())
     setFormulario({
       id: undefined,
       tipo_persona: 'JURIDICA',
@@ -474,6 +566,9 @@ export default function TercerosPage() {
       es_proveedor: false,
       es_empleado: false,
       es_arrendador: false,
+      limite_deuda: '',
+      banco_id: '',
+      numero_cuenta_pago: '',
       estado: 'ACTIVO',
     })
     setModalAbierto(true)
@@ -481,6 +576,8 @@ export default function TercerosPage() {
 
   const abrirModalEditar = (item: Tercero) => {
     setMensajeForm({ tipo: '', texto: '' })
+    const anioCreacion = obtenerAnioCreacion(item.created_at)
+    if (empresaId) cargarConceptosRetencion(empresaId, anioCreacion)
 
     const esJuridica =
       String(item.tipo_documento) === '31' ||
@@ -509,6 +606,9 @@ export default function TercerosPage() {
       retencion_renta_id: item.retencion_renta_id || '',
       retencion_iva_id: item.retencion_iva_id || '',
       retencion_ica_id: item.retencion_ica_id || '',
+      limite_deuda: formatearMiles(item.limite_deuda),
+      banco_id: item.banco_id !== null && item.banco_id !== undefined ? String(item.banco_id) : '',
+      numero_cuenta_pago: item.numero_cuenta_pago || '',
     })
     setModalAbierto(true)
   }
@@ -519,13 +619,26 @@ export default function TercerosPage() {
     setMensajeForm({ tipo: '', texto: '' })
 
     try {
+      const limiteNumerico = formulario.es_cliente
+        ? parsearNumeroSinFormato(formulario.limite_deuda)
+        : null
+
+      const soloCliente =
+        !!formulario.es_cliente &&
+        !formulario.es_proveedor &&
+        !formulario.es_empleado &&
+        !formulario.es_arrendador
+
       const payload = {
         ...formulario,
         empresa_id: empresaId,
         dv: formulario.tipo_persona === 'JURIDICA' ? formulario.dv : null,
+        limite_deuda: limiteNumerico,
+        banco_id: soloCliente ? null : formulario.banco_id || null,
+        numero_cuenta_pago: soloCliente ? null : formulario.numero_cuenta_pago || null,
       }
 
-      let data;
+      let data
       if (formulario.id) {
         data = await actualizarTerceroAction(payload)
       } else {
@@ -538,7 +651,7 @@ export default function TercerosPage() {
           texto: formulario.id ? 'Tercero actualizado con éxito.' : 'Tercero creado con éxito.',
         })
         if (hasBuscado) buscarTerceros()
-        setTimeout(() => setModalAbierto(false), 800)
+        setTimeout(() => setModalAbierto(false), 700)
       } else {
         setMensajeForm({
           tipo: 'error',
@@ -586,15 +699,17 @@ export default function TercerosPage() {
   if (!isMounted) return null
 
   const isNatural = formulario.tipo_persona === 'NATURAL'
+  const esSoloClientePagoDeshabilitado =
+    !!formulario.es_cliente &&
+    !formulario.es_proveedor &&
+    !formulario.es_empleado &&
+    !formulario.es_arrendador
 
   return (
     <div className="min-h-screen bg-gray-100 p-3 md:p-6 text-gray-800">
-      
-      {/* BARRA SUPERIOR DE FILTROS ALINEADA Y LIMPIA */}
+      {/* BARRA SUPERIOR DE FILTROS */}
       <div className="max-w-7xl mx-auto mb-4 bg-white p-3 md:p-4 rounded-lg shadow-sm border border-gray-200">
         <div className="flex flex-col lg:flex-row items-center justify-between gap-3">
-          
-          {/* BOTÓN FLECHA Y SELECTOR DE EMPRESA (Deshabilitado si solo hay 1 empresa asignada) */}
           <div className="flex items-center gap-2.5 w-full lg:w-auto">
             <Link
               href="/modulos/contabilidad/configuracion"
@@ -707,6 +822,7 @@ export default function TercerosPage() {
                   <th className="p-3">Ubicación</th>
                   <th className="p-3">Contacto</th>
                   <th className="p-3">Clasificación</th>
+                  <th className="p-3 text-right">Monto Máx. Deuda</th>
                   <th className="p-3 text-center">Estado</th>
                   <th className="p-3 text-right">Acciones</th>
                 </tr>
@@ -757,6 +873,11 @@ export default function TercerosPage() {
                           </span>
                         )}
                       </div>
+                    </td>
+                    <td className="p-3 text-right font-mono text-gray-700">
+                      {item.es_cliente && item.limite_deuda !== null && item.limite_deuda !== undefined && item.limite_deuda !== ''
+                        ? `$ ${formatearMiles(item.limite_deuda)}`
+                        : '—'}
                     </td>
                     <td className="p-3 text-center">
                       <button
@@ -833,11 +954,11 @@ export default function TercerosPage() {
         )}
       </div>
 
-      {/* MODAL FORMULARIO NUEVO / EDITAR */}
+      {/* MODAL FORMULARIO NUEVO / EDITAR (COMPACTO SIN SCROLL) */}
       {modalAbierto && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-3 overflow-y-auto">
-          <div className="bg-white rounded-lg shadow-xl max-w-4xl w-full max-h-[96vh] flex flex-col my-auto">
-            <div className="px-4 py-2.5 border-b flex justify-between items-center bg-gray-50">
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-2 md:p-4">
+          <div className="bg-white rounded-xl shadow-2xl max-w-6xl w-full max-h-[96vh] flex flex-col">
+            <div className="px-4 py-2 border-b flex justify-between items-center bg-gray-50 rounded-t-xl">
               <h3 className="text-xs font-bold text-gray-800">
                 {formulario.id ? 'Editar Tercero' : 'Nuevo Tercero'}
               </h3>
@@ -846,10 +967,10 @@ export default function TercerosPage() {
               </button>
             </div>
 
-            <form onSubmit={handleSubmitFormulario} className="p-4 space-y-2.5 overflow-y-auto text-[11px] flex-1">
+            <form onSubmit={handleSubmitFormulario} className="p-3.5 space-y-2 text-[11px]">
               {mensajeForm.texto && (
                 <div
-                  className={`p-1.5 rounded text-[11px] ${
+                  className={`p-1.5 rounded text-[11px] font-medium ${
                     mensajeForm.tipo === 'exito' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'
                   }`}
                 >
@@ -858,11 +979,11 @@ export default function TercerosPage() {
               )}
 
               {/* FILA 1: TIPO PERSONA (IZQ) Y CLASIFICACIÓN (DER) */}
-              <div className="bg-blue-50/60 border border-blue-200 px-3 py-1.5 rounded flex flex-col sm:flex-row items-center justify-between gap-2">
+              <div className="bg-blue-50/60 border border-blue-200 px-3 py-1 rounded-md flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
                 <div className="flex items-center gap-3">
                   <span className="font-bold text-blue-900 uppercase text-[10px]">Tipo:</span>
-                  <div className="flex gap-4">
-                    <label className="flex items-center gap-1 cursor-pointer font-semibold text-gray-700 h-6">
+                  <div className="flex gap-3.5">
+                    <label className="flex items-center gap-1 cursor-pointer font-semibold text-gray-700">
                       <input
                         type="radio"
                         name="tipo_persona"
@@ -874,7 +995,7 @@ export default function TercerosPage() {
                       />
                       Jurídica
                     </label>
-                    <label className="flex items-center gap-1 cursor-pointer font-semibold text-gray-700 h-6">
+                    <label className="flex items-center gap-1 cursor-pointer font-semibold text-gray-700">
                       <input
                         type="radio"
                         name="tipo_persona"
@@ -891,8 +1012,8 @@ export default function TercerosPage() {
 
                 <div className="flex items-center gap-3">
                   <span className="font-bold text-blue-900 uppercase text-[10px] hidden md:inline">Clasif:</span>
-                  <div className="flex items-center gap-3">
-                    <label className="flex items-center space-x-1 cursor-pointer h-6">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="flex items-center gap-1 cursor-pointer">
                       <input
                         type="checkbox"
                         name="es_cliente"
@@ -903,7 +1024,7 @@ export default function TercerosPage() {
                       />
                       <span>Cliente</span>
                     </label>
-                    <label className="flex items-center space-x-1 cursor-pointer h-6">
+                    <label className="flex items-center gap-1 cursor-pointer">
                       <input
                         type="checkbox"
                         name="es_proveedor"
@@ -914,7 +1035,7 @@ export default function TercerosPage() {
                       />
                       <span>Proveedor</span>
                     </label>
-                    <label className="flex items-center space-x-1 cursor-pointer h-6">
+                    <label className="flex items-center gap-1 cursor-pointer">
                       <input
                         type="checkbox"
                         name="es_empleado"
@@ -925,7 +1046,7 @@ export default function TercerosPage() {
                       />
                       <span className="font-bold text-blue-900">Empleado</span>
                     </label>
-                    <label className="flex items-center space-x-1 cursor-pointer h-6">
+                    <label className="flex items-center gap-1 cursor-pointer">
                       <input
                         type="checkbox"
                         name="es_arrendador"
@@ -951,7 +1072,7 @@ export default function TercerosPage() {
                     value={formulario.tipo_documento}
                     onChange={handleInputChange}
                     disabled={!!formulario.id}
-                    className="w-full border rounded h-7 px-1 bg-white text-[10px] disabled:bg-gray-100 cursor-pointer"
+                    className="w-full border rounded h-7 px-1.5 bg-white text-[11px] disabled:bg-gray-100 cursor-pointer"
                   >
                     {formulario.tipo_persona === 'JURIDICA' ? (
                       <option value="31">31 - NIT</option>
@@ -979,7 +1100,7 @@ export default function TercerosPage() {
                     onChange={handleInputChange}
                     disabled={!!formulario.id}
                     required
-                    className="w-full border rounded h-7 px-1.5 font-mono text-[11px] disabled:bg-gray-100"
+                    className="w-full border rounded h-7 px-2 font-mono text-[11px] disabled:bg-gray-100"
                     placeholder="Máx 12"
                   />
                 </div>
@@ -1006,7 +1127,7 @@ export default function TercerosPage() {
                     value={formulario.responsabilidad_tributaria || (isNatural ? 'R-99-PN' : 'O-13')}
                     onChange={handleInputChange}
                     disabled={isNatural}
-                    className="w-full border rounded h-7 px-1.5 bg-white text-[10px] disabled:bg-gray-100 disabled:text-gray-400 truncate cursor-pointer"
+                    className="w-full border rounded h-7 px-2 bg-white text-[11px] disabled:bg-gray-100 disabled:text-gray-400 truncate cursor-pointer"
                   >
                     <option value="O-13">O-13 Gran Contribuyente</option>
                     <option value="O-15">O-15 Autorretenedor</option>
@@ -1016,7 +1137,7 @@ export default function TercerosPage() {
                 </div>
               </div>
 
-              {/* NOMBRES PERSONA NATURAL */}
+              {/* FILA 3: NOMBRES PERSONA NATURAL */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-end">
                 <div>
                   <label className="block text-[10px] font-bold text-gray-600 uppercase mb-0.5">
@@ -1028,7 +1149,7 @@ export default function TercerosPage() {
                     disabled={!isNatural}
                     value={formulario.primer_nombre || ''}
                     onChange={handleInputChange}
-                    className="w-full border rounded h-7 px-1.5 uppercase text-[11px] disabled:bg-gray-100"
+                    className="w-full border rounded h-7 px-2 uppercase text-[11px] disabled:bg-gray-100"
                   />
                 </div>
                 <div>
@@ -1041,7 +1162,7 @@ export default function TercerosPage() {
                     disabled={!isNatural}
                     value={formulario.segundo_nombre || ''}
                     onChange={handleInputChange}
-                    className="w-full border rounded h-7 px-1.5 uppercase text-[11px] disabled:bg-gray-100"
+                    className="w-full border rounded h-7 px-2 uppercase text-[11px] disabled:bg-gray-100"
                   />
                 </div>
                 <div>
@@ -1054,7 +1175,7 @@ export default function TercerosPage() {
                     disabled={!isNatural}
                     value={formulario.primer_apellido || ''}
                     onChange={handleInputChange}
-                    className="w-full border rounded h-7 px-1.5 uppercase text-[11px] disabled:bg-gray-100"
+                    className="w-full border rounded h-7 px-2 uppercase text-[11px] disabled:bg-gray-100"
                   />
                 </div>
                 <div>
@@ -1067,12 +1188,12 @@ export default function TercerosPage() {
                     disabled={!isNatural}
                     value={formulario.segundo_apellido || ''}
                     onChange={handleInputChange}
-                    className="w-full border rounded h-7 px-1.5 uppercase text-[11px] disabled:bg-gray-100"
+                    className="w-full border rounded h-7 px-2 uppercase text-[11px] disabled:bg-gray-100"
                   />
                 </div>
               </div>
 
-              {/* RAZÓN SOCIAL / NOMBRE COMERCIAL */}
+              {/* FILA 4: RAZÓN SOCIAL / NOMBRE COMERCIAL */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-end">
                 <div>
                   <label className="block text-[10px] font-bold text-gray-600 uppercase mb-0.5">
@@ -1085,7 +1206,7 @@ export default function TercerosPage() {
                     value={formulario.razon_social || ''}
                     onChange={handleInputChange}
                     required
-                    className="w-full border rounded h-7 px-1.5 font-medium uppercase text-[11px] disabled:bg-gray-100"
+                    className="w-full border rounded h-7 px-2 font-medium uppercase text-[11px] disabled:bg-gray-100"
                   />
                 </div>
                 <div>
@@ -1098,14 +1219,14 @@ export default function TercerosPage() {
                     disabled={isNatural}
                     value={formulario.nombre_comercial || ''}
                     onChange={handleInputChange}
-                    className="w-full border rounded h-7 px-1.5 uppercase text-[11px] disabled:bg-gray-100"
+                    className="w-full border rounded h-7 px-2 uppercase text-[11px] disabled:bg-gray-100"
                   />
                 </div>
               </div>
 
-              {/* FILA DE CÓDIGOS CIIU */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-amber-50/40 p-2 rounded border border-amber-200 items-end">
-                <div>
+              {/* FILA 5: CIIU 1, CIIU 2 Y MONTO MÁXIMO DE DEUDA (CLIENTE) */}
+              <div className="grid grid-cols-12 gap-2 bg-amber-50/40 p-2 rounded-md border border-amber-200 items-end">
+                <div className="col-span-6 sm:col-span-3">
                   <label className="block text-[10px] font-bold text-amber-900 uppercase mb-0.5">
                     CIIU 1 (Principal)
                   </label>
@@ -1116,10 +1237,11 @@ export default function TercerosPage() {
                     maxLength={4}
                     value={formulario.codigo_ciiu || ''}
                     onChange={handleInputChange}
-                    className="w-full border border-amber-300 rounded h-7 px-1.5 bg-white font-mono text-[11px]"
+                    className="w-full border border-amber-300 rounded h-7 px-2 bg-white font-mono text-[11px]"
                   />
                 </div>
-                <div>
+
+                <div className="col-span-6 sm:col-span-3">
                   <label className="block text-[10px] font-bold text-amber-900 uppercase mb-0.5">
                     CIIU 2
                   </label>
@@ -1131,121 +1253,160 @@ export default function TercerosPage() {
                     disabled={isNatural}
                     value={formulario.codigo_ciiu_2 || ''}
                     onChange={handleInputChange}
-                    className="w-full border border-amber-300 rounded h-7 px-1.5 bg-white font-mono text-[11px] disabled:bg-gray-100 disabled:text-gray-400"
+                    className="w-full border border-amber-300 rounded h-7 px-2 bg-white font-mono text-[11px] disabled:bg-gray-100 disabled:text-gray-400"
                   />
                 </div>
-                <div>
-                  <label className="block text-[10px] font-bold text-amber-900 uppercase mb-0.5">
-                    CIIU 3
+
+                <div className="col-span-12 sm:col-span-6">
+                  <label
+                    htmlFor="limite_deuda"
+                    className="block text-[10px] font-bold text-emerald-900 uppercase mb-0.5"
+                  >
+                    Monto Máximo de Deuda (Cliente)
+                  </label>
+                  <div className="relative">
+                    <span className="absolute left-2 top-1/2 -translate-y-1/2 font-mono font-bold text-emerald-800 text-[11px]">
+                      $
+                    </span>
+                    <input
+                      id="limite_deuda"
+                      type="text"
+                      inputMode="numeric"
+                      name="limite_deuda"
+                      disabled={!formulario.es_cliente}
+                      value={formulario.es_cliente ? (formulario.limite_deuda ?? '') : ''}
+                      onChange={handleInputChange}
+                      placeholder={formulario.es_cliente ? '0' : 'Aplica solo para clientes'}
+                      className="w-full border border-emerald-300 rounded h-7 pl-5 pr-2 bg-white font-mono text-right font-semibold text-emerald-950 text-[11px] disabled:bg-gray-100 disabled:text-gray-400 disabled:border-gray-200 disabled:text-left"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* FILA 6: RETENCIONES SEGÚN AÑO DE CREACIÓN */}
+              <div className="bg-blue-50/40 p-2 rounded-md border border-blue-200">
+                <span className="block text-[10px] font-bold text-blue-900 uppercase mb-1">
+                  Retenciones Aplicables (Año {obtenerAnioCreacion(formulario.created_at)})
+                </span>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end">
+                  <div>
+                    <label className="block text-[10px] font-bold text-blue-900 uppercase mb-0.5">
+                      Ret. Renta
+                    </label>
+                    <select
+                      name="retencion_renta_id"
+                      value={formulario.retencion_renta_id || ''}
+                      onChange={handleInputChange}
+                      className="w-full border border-blue-300 rounded h-7 px-1.5 bg-white text-[11px] truncate cursor-pointer"
+                    >
+                      <option value="">-- Seleccione --</option>
+                      {conceptosRenta.map((c) => {
+                        const tarifaStr = formatearTarifa(c.tarifa, false)
+                        const conceptoLargo = c.concepto || c.descripcion || ''
+                        const codigoStr = c.codigo ? `${c.codigo} ` : ''
+                        return (
+                          <option key={c.id} value={c.id} title={`${conceptoLargo} (${tarifaStr})`}>
+                            {`${codigoStr}${conceptoLargo} (${tarifaStr})`}
+                          </option>
+                        )
+                      })}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold text-blue-900 uppercase mb-0.5">
+                      Ret. IVA
+                    </label>
+                    <select
+                      name="retencion_iva_id"
+                      value={formulario.retencion_iva_id || ''}
+                      onChange={handleInputChange}
+                      className="w-full border border-blue-300 rounded h-7 px-1.5 bg-white text-[11px] truncate cursor-pointer"
+                    >
+                      <option value="">-- Seleccione --</option>
+                      {conceptosIva.map((c) => {
+                        const tarifaStr = formatearTarifa(c.tarifa, false)
+                        const conceptoLargo = c.concepto || c.descripcion || ''
+                        const codigoStr = c.codigo ? `${c.codigo} ` : ''
+                        return (
+                          <option key={c.id} value={c.id} title={`${conceptoLargo} (${tarifaStr})`}>
+                            {`${codigoStr}${conceptoLargo} (${tarifaStr})`}
+                          </option>
+                        )
+                      })}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold text-blue-900 uppercase mb-0.5">
+                      Ret. ICA
+                    </label>
+                    <select
+                      name="retencion_ica_id"
+                      value={formulario.retencion_ica_id || ''}
+                      onChange={handleInputChange}
+                      className="w-full border border-blue-300 rounded h-7 px-1.5 bg-white text-[11px] truncate cursor-pointer"
+                    >
+                      <option value="">-- Seleccione --</option>
+                      {conceptosIca.map((c) => {
+                        const tarifaStr = formatearTarifa(c.tarifa, true)
+                        const conceptoLargo = c.concepto || c.descripcion || ''
+                        const muniStr = c.codigo_municipio ? ` [${c.codigo_municipio}]` : ''
+                        const codigoStr = c.codigo ? `${c.codigo} ` : ''
+                        return (
+                          <option key={c.id} value={c.id} title={`${conceptoLargo}${muniStr} (${tarifaStr})`}>
+                            {`${codigoStr}${conceptoLargo}${muniStr} (${tarifaStr})`}
+                          </option>
+                        )
+                      })}
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {/* FILA 7: BANCO NACIONAL Y NÚMERO DE CUENTA PARA PAGOS */}
+              <div className="grid grid-cols-12 gap-2 bg-slate-50 p-2 rounded-md border border-slate-200 items-end">
+                <div className="col-span-12 sm:col-span-7">
+                  <label className="block text-[10px] font-bold text-slate-700 uppercase mb-0.5">
+                    Banco (Pagos)
+                  </label>
+                  <select
+                    name="banco_id"
+                    disabled={esSoloClientePagoDeshabilitado}
+                    value={esSoloClientePagoDeshabilitado ? '' : (formulario.banco_id || '')}
+                    onChange={handleInputChange}
+                    className="w-full border border-slate-300 rounded h-7 px-2 bg-white text-[11px] disabled:bg-gray-100 disabled:text-gray-400 cursor-pointer"
+                  >
+                    <option value="">
+                      {esSoloClientePagoDeshabilitado ? '-- No aplica para cliente --' : '-- Seleccione Banco --'}
+                    </option>
+                    {bancos.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.codigo ? `${b.codigo} - ${b.nombre}` : b.nombre}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="col-span-12 sm:col-span-5">
+                  <label className="block text-[10px] font-bold text-slate-700 uppercase mb-0.5">
+                    Número de Cuenta Pago
                   </label>
                   <input
                     type="text"
-                    name="codigo_ciiu_3"
-                    placeholder="4 díg"
-                    maxLength={4}
-                    disabled={isNatural}
-                    value={formulario.codigo_ciiu_3 || ''}
+                    name="numero_cuenta_pago"
+                    disabled={esSoloClientePagoDeshabilitado}
+                    value={esSoloClientePagoDeshabilitado ? '' : (formulario.numero_cuenta_pago || '')}
                     onChange={handleInputChange}
-                    className="w-full border border-amber-300 rounded h-7 px-1.5 bg-white font-mono text-[11px] disabled:bg-gray-100 disabled:text-gray-400"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-bold text-amber-900 uppercase mb-0.5">
-                    CIIU 4
-                  </label>
-                  <input
-                    type="text"
-                    name="codigo_ciiu_4"
-                    placeholder="4 díg"
-                    maxLength={4}
-                    disabled={isNatural}
-                    value={formulario.codigo_ciiu_4 || ''}
-                    onChange={handleInputChange}
-                    className="w-full border border-amber-300 rounded h-7 px-1.5 bg-white font-mono text-[11px] disabled:bg-gray-100 disabled:text-gray-400"
+                    placeholder={esSoloClientePagoDeshabilitado ? 'Opcional / deshabilitado' : 'Número de cuenta'}
+                    className="w-full border border-slate-300 rounded h-7 px-2 bg-white font-mono text-[11px] disabled:bg-gray-100 disabled:text-gray-400"
                   />
                 </div>
               </div>
 
-              {/* FILA DE RETENCIONES FILTRADAS */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 bg-blue-50/40 p-2 rounded border border-blue-200 items-end">
-                <div>
-                  <label className="block text-[10px] font-bold text-blue-900 uppercase mb-0.5">
-                    Ret. Renta
-                  </label>
-                  <select
-                    name="retencion_renta_id"
-                    value={formulario.retencion_renta_id || ''}
-                    onChange={handleInputChange}
-                    className="w-full border border-blue-300 rounded h-7 px-1 bg-white text-[10px] truncate cursor-pointer"
-                  >
-                    <option value="">-- Seleccione --</option>
-                    {conceptosRenta.map((c) => {
-                      const tarifaPorcentaje = (Number(c.tarifa || 0) * 100).toFixed(2)
-                      const conceptoLargo = c.concepto || c.descripcion || ''
-                      const conceptoCorto = conceptoLargo.length > 45 ? `${conceptoLargo.substring(0, 45)}...` : conceptoLargo
-                      const codigoStr = c.codigo ? `${c.codigo} ` : ''
-                      return (
-                        <option key={c.id} value={c.id} title={`${conceptoLargo} (${tarifaPorcentaje}%)`}>
-                          {`${codigoStr}${conceptoCorto} (${tarifaPorcentaje}%)`}
-                        </option>
-                      )
-                    })}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[10px] font-bold text-blue-900 uppercase mb-0.5">
-                    Ret. IVA
-                  </label>
-                  <select
-                    name="retencion_iva_id"
-                    value={formulario.retencion_iva_id || ''}
-                    onChange={handleInputChange}
-                    className="w-full border border-blue-300 rounded h-7 px-1 bg-white text-[10px] truncate cursor-pointer"
-                  >
-                    <option value="">-- Seleccione --</option>
-                    {conceptosIva.map((c) => {
-                      const tarifaPorcentaje = (Number(c.tarifa || 0) * 100).toFixed(2)
-                      const conceptoLargo = c.concepto || c.descripcion || ''
-                      const conceptoCorto = conceptoLargo.length > 45 ? `${conceptoLargo.substring(0, 45)}...` : conceptoLargo
-                      const codigoStr = c.codigo ? `${c.codigo} ` : ''
-                      return (
-                        <option key={c.id} value={c.id} title={`${conceptoLargo} (${tarifaPorcentaje}%)`}>
-                          {`${codigoStr}${conceptoCorto} (${tarifaPorcentaje}%)`}
-                        </option>
-                      )
-                    })}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[10px] font-bold text-blue-900 uppercase mb-0.5">
-                    Ret. ICA
-                  </label>
-                  <select
-                    name="retencion_ica_id"
-                    value={formulario.retencion_ica_id || ''}
-                    onChange={handleInputChange}
-                    className="w-full border border-blue-300 rounded h-7 px-1 bg-white text-[10px] truncate cursor-pointer"
-                  >
-                    <option value="">-- Seleccione --</option>
-                    {conceptosIca.map((c) => {
-                      const tarifaPorMil = (Number(c.tarifa || 0) * 1000).toFixed(2)
-                      const conceptoLargo = c.concepto || c.descripcion || ''
-                      const conceptoCorto = conceptoLargo.length > 45 ? `${conceptoLargo.substring(0, 45)}...` : conceptoLargo
-                      const codigoStr = c.codigo ? `${c.codigo} ` : ''
-                      return (
-                        <option key={c.id} value={c.id} title={`${conceptoLargo} (${tarifaPorMil}‰)`}>
-                          {`${codigoStr}${conceptoCorto} (${tarifaPorMil}‰)`}
-                        </option>
-                      )
-                    })}
-                  </select>
-                </div>
-              </div>
-
-              {/* UBICACIÓN CON DANE - COMPACTO */}
-              <div className="grid grid-cols-12 gap-2 bg-gray-50 p-2 rounded border items-end">
+              {/* FILA 8: UBICACIÓN CON DANE */}
+              <div className="grid grid-cols-12 gap-2 bg-gray-50 p-2 rounded-md border items-end">
                 <div className="col-span-4 sm:col-span-2">
                   <label className="block text-[10px] font-bold text-blue-900 uppercase mb-0.5">
                     DANE *
@@ -1256,7 +1417,7 @@ export default function TercerosPage() {
                     maxLength={5}
                     value={formulario.codigo_dane || ''}
                     onChange={handleCodigoDaneChange}
-                    className="w-full border border-blue-400 rounded h-7 px-1.5 font-mono font-bold text-blue-900 bg-white text-[11px]"
+                    className="w-full border border-blue-400 rounded h-7 px-2 font-mono font-bold text-blue-900 bg-white text-[11px]"
                     placeholder="5 díg"
                   />
                 </div>
@@ -1269,7 +1430,7 @@ export default function TercerosPage() {
                     name="ciudad"
                     readOnly
                     value={formulario.ciudad || ''}
-                    className="w-full border rounded h-7 px-1.5 bg-gray-100 font-medium text-gray-700 text-[11px]"
+                    className="w-full border rounded h-7 px-2 bg-gray-100 font-medium text-gray-700 text-[11px]"
                   />
                 </div>
                 <div className="col-span-12 sm:col-span-5">
@@ -1281,12 +1442,12 @@ export default function TercerosPage() {
                     name="departamento_estado"
                     readOnly
                     value={formulario.departamento_estado || ''}
-                    className="w-full border rounded h-7 px-1.5 bg-gray-100 font-medium text-gray-700 text-[11px]"
+                    className="w-full border rounded h-7 px-2 bg-gray-100 font-medium text-gray-700 text-[11px]"
                   />
                 </div>
               </div>
 
-              {/* CONTACTO */}
+              {/* FILA 9: CONTACTO */}
               <div className="grid grid-cols-12 gap-2 items-end">
                 <div className="col-span-12 sm:col-span-4">
                   <label className="block text-[10px] font-bold text-gray-600 uppercase mb-0.5">Email</label>
@@ -1295,7 +1456,7 @@ export default function TercerosPage() {
                     name="email"
                     value={formulario.email || ''}
                     onChange={handleInputChange}
-                    className="w-full border rounded h-7 px-1.5 text-[11px]"
+                    className="w-full border rounded h-7 px-2 text-[11px]"
                   />
                 </div>
                 <div className="col-span-12 sm:col-span-3">
@@ -1305,7 +1466,7 @@ export default function TercerosPage() {
                     name="telefono"
                     value={formulario.telefono || ''}
                     onChange={handleInputChange}
-                    className="w-full border rounded h-7 px-1.5 text-[11px]"
+                    className="w-full border rounded h-7 px-2 text-[11px]"
                   />
                 </div>
                 <div className="col-span-12 sm:col-span-5">
@@ -1315,7 +1476,7 @@ export default function TercerosPage() {
                     name="direccion"
                     value={formulario.direccion || ''}
                     onChange={handleInputChange}
-                    className="w-full border rounded h-7 px-1.5 text-[11px]"
+                    className="w-full border rounded h-7 px-2 text-[11px]"
                   />
                 </div>
               </div>
@@ -1325,14 +1486,14 @@ export default function TercerosPage() {
                 <button
                   type="button"
                   onClick={() => setModalAbierto(false)}
-                  className="px-3.5 py-1.5 border rounded text-[11px] font-medium text-gray-700 hover:bg-gray-50 cursor-pointer"
+                  className="px-3.5 py-1.5 border rounded-md text-[11px] font-medium text-gray-700 hover:bg-gray-50 cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   disabled={guardando}
-                  className="px-4 py-1.5 bg-blue-600 text-white rounded text-[11px] font-medium hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
+                  className="px-4 py-1.5 bg-blue-600 text-white rounded-md text-[11px] font-medium hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
                 >
                   {guardando ? 'Guardando...' : formulario.id ? 'Actualizar' : 'Guardar Tercero'}
                 </button>

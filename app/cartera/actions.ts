@@ -1334,3 +1334,53 @@ export async function consultarMoraPendienteCartera(params: {
     };
   }
 }
+export interface EvaluacionCartera {
+  saldoActual: number;
+  limiteDeuda: number | null;
+  porcentajeCumplido: number | null; // Ej: 85.5 significa 85.5% del límite
+  cercaDelLimite: boolean;          // >= 90% del límite
+  superaOIgualaLimite: boolean;     // >= 100% del límite
+  debeBloquearse: boolean;          // >= 90% (cerca, igual o mayor)
+}
+
+export function evaluarCarteraTercero(params: {
+  saldoActual: number | string | null | undefined;
+  limiteDeuda: number | string | null | undefined;
+  umbralAlertaPorcentaje?: number; // Por defecto 90%
+}): EvaluacionCartera {
+  const saldoActual = Math.max(0, Number(params.saldoActual ?? 0) || 0);
+  const limiteRaw = Number(params.limiteDeuda);
+  const tieneLimite =
+    params.limiteDeuda !== null &&
+    params.limiteDeuda !== undefined &&
+    String(params.limiteDeuda).trim() !== "" &&
+    Number.isFinite(limiteRaw) &&
+    limiteRaw > 0;
+
+  const limiteDeuda = tieneLimite ? limiteRaw : null;
+  const umbral = params.umbralAlertaPorcentaje ?? 90;
+
+  if (!limiteDeuda) {
+    return {
+      saldoActual,
+      limiteDeuda: null,
+      porcentajeCumplido: null,
+      cercaDelLimite: false,
+      superaOIgualaLimite: false,
+      debeBloquearse: false,
+    };
+  }
+
+  const porcentajeCumplido = Number(((saldoActual / limiteDeuda) * 100).toFixed(2));
+  const cercaDelLimite = porcentajeCumplido >= umbral;
+  const superaOIgualaLimite = saldoActual >= limiteDeuda;
+
+  return {
+    saldoActual,
+    limiteDeuda,
+    porcentajeCumplido,
+    cercaDelLimite,
+    superaOIgualaLimite,
+    debeBloquearse: cercaDelLimite || superaOIgualaLimite,
+  };
+}
