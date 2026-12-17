@@ -237,6 +237,29 @@ const TODOS_LOS_CAMPOS: CampoDefinicion[] = CATALOGO_TABLAS.flatMap(
   (t) => t.campos
 );
 
+const PLANTILLA_PRESET_BASE: PlantillaInformeControl = {
+  id: "preset-facturas-items-notas",
+  nombre: "Facturas + Artículos/Ítems + Notas",
+  tablas: [
+    "facturas_emitidas",
+    "detalle_facturas_emitidas",
+    "notas_facturas_emitidas",
+  ],
+  campos: [
+    "factura.numero_factura",
+    "factura.fecha_emision",
+    "factura.cliente_nit",
+    "factura.cliente_nombre",
+    "detalle.codigo_ref",
+    "detalle.nombre_item",
+    "detalle.cantidad",
+    "detalle.total",
+    "nota.tipo_nota",
+    "nota.total_nota",
+  ],
+  creadaEn: "2026-01-01",
+};
+
 function obtenerUsuarioIdLocal(): string | null {
   if (typeof window === "undefined") return null;
   for (const clave of ["usuario_id", "user_id", "uid"]) {
@@ -300,6 +323,32 @@ function formatoValorCelda(val: any): string {
   return String(val);
 }
 
+function normalizarPlantillasLista(raw: any): PlantillaInformeControl[] {
+  if (!Array.isArray(raw)) return [];
+  const validas: PlantillaInformeControl[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const nombre = String(item.nombre || "").trim();
+    if (!nombre) continue;
+    const tablas = Array.isArray(item.tablas)
+      ? (item.tablas.filter((t: any) =>
+          Object.prototype.hasOwnProperty.call(PREFIJO_POR_TABLA, t)
+        ) as TablaOrigen[])
+      : (["facturas_emitidas"] as TablaOrigen[]);
+    const campos = Array.isArray(item.campos)
+      ? item.campos.map((c: any) => String(c))
+      : [];
+    validas.push({
+      id: String(item.id || `plantilla-${nombre.toLowerCase().replace(/\s+/g, "-")}`),
+      nombre,
+      tablas: tablas.length > 0 ? tablas : ["facturas_emitidas"],
+      campos,
+      creadaEn: String(item.creadaEn || item.creada_en || "").slice(0, 10) || "2026-01-01",
+    });
+  }
+  return validas;
+}
+
 function ConstructorInformesEntesControlContenido() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -311,6 +360,7 @@ function ConstructorInformesEntesControlContenido() {
   const [errorMensaje, setErrorMensaje] = useState<string>("");
   const [avisoPlantilla, setAvisoPlantilla] = useState<string>("");
 
+  const [usuarioId, setUsuarioId] = useState<string>("");
   const [usuarioNombre, setUsuarioNombre] = useState("USUARIO ACTIVO");
   const [tipoUsuario, setTipoUsuario] = useState("OPERADOR");
 
@@ -348,7 +398,9 @@ function ConstructorInformesEntesControlContenido() {
   const [soloFacturasVivas, setSoloFacturasVivas] = useState<boolean>(false);
 
   const [nombrePlantilla, setNombrePlantilla] = useState<string>("");
-  const [plantillas, setPlantillas] = useState<PlantillaInformeControl[]>([]);
+  const [plantillas, setPlantillas] = useState<PlantillaInformeControl[]>([
+    PLANTILLA_PRESET_BASE,
+  ]);
   const [plantillaActivaId, setPlantillaActivaId] = useState<string>("");
 
   const claveStoragePlantillas = useMemo(
@@ -369,46 +421,68 @@ function ConstructorInformesEntesControlContenido() {
     setFechaHasta(pHasta && pHasta.trim() ? pHasta.trim() : hastaStr);
   }, [searchParams]);
 
-  useEffect(() => {
-    if (typeof window === "undefined" || !empresaId) return;
-    try {
-      const raw = localStorage.getItem(claveStoragePlantillas);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          setPlantillas(parsed);
-          return;
-        }
-      }
-    } catch {
-      // Ignorar
-    }
+  const cargarPlantillasPersistidas = useCallback(
+    async (empStr: string, uidStr: string) => {
+      if (typeof window === "undefined" || !empStr) return;
 
-    setPlantillas([
-      {
-        id: "preset-facturas-items-notas",
-        nombre: "Facturas + Artículos/Ítems + Notas",
-        tablas: [
-          "facturas_emitidas",
-          "detalle_facturas_emitidas",
-          "notas_facturas_emitidas",
-        ],
-        campos: [
-          "factura.numero_factura",
-          "factura.fecha_emision",
-          "factura.cliente_nit",
-          "factura.cliente_nombre",
-          "detalle.codigo_ref",
-          "detalle.nombre_item",
-          "detalle.cantidad",
-          "detalle.total",
-          "nota.tipo_nota",
-          "nota.total_nota",
-        ],
-        creadaEn: new Date().toISOString().slice(0, 10),
-      },
-    ]);
-  }, [claveStoragePlantillas, empresaId]);
+      const claveEmp = `tx_crt_03_plantillas_emp_${empStr}`;
+      let locales: PlantillaInformeControl[] | null = null;
+
+      try {
+        const raw = window.localStorage.getItem(claveEmp);
+        if (raw !== null) {
+          locales = normalizarPlantillasLista(JSON.parse(raw));
+        }
+      } catch {
+        locales = null;
+      }
+
+      // Intentar cargar desde Supabase si existe tabla de plantillas
+      let remotas: PlantillaInformeControl[] | null = null;
+      try {
+        const { data, error } = await supabase
+          .from("plantillas_informes_control")
+          .select("id, nombre, tablas, campos, creada_en, usuario_id")
+          .eq("empresa_id", Number(empStr))
+          .order("id", { ascending: false });
+
+        if (!error && Array.isArray(data)) {
+          const filtradas = uidStr
+            ? data.filter(
+                (r: any) => !r.usuario_id || String(r.usuario_id) === String(uidStr)
+              )
+            : data;
+          remotas = normalizarPlantillasLista(filtradas);
+        }
+      } catch {
+        remotas = null;
+      }
+
+      if (remotas && remotas.length > 0) {
+        setPlantillas(remotas);
+        try {
+          window.localStorage.setItem(claveEmp, JSON.stringify(remotas));
+        } catch {
+          // Ignorar
+        }
+        return;
+      }
+
+      if (locales !== null) {
+        setPlantillas(locales);
+        return;
+      }
+
+      setPlantillas([PLANTILLA_PRESET_BASE]);
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!cargandoContexto && empresaId) {
+      cargarPlantillasPersistidas(empresaId, usuarioId);
+    }
+  }, [cargandoContexto, empresaId, usuarioId, cargarPlantillasPersistidas]);
 
   const cargarDatos = useCallback(async (empStr: string) => {
     if (!empStr) return;
@@ -451,6 +525,8 @@ function ConstructorInformesEntesControlContenido() {
         router.replace("/login");
         return;
       }
+
+      setUsuarioId(uid);
 
       const [{ data: perfil }, { data: permsData }] = await Promise.all([
         supabase
@@ -519,8 +595,8 @@ function ConstructorInformesEntesControlContenido() {
         supabase.from("sucursales").select("*").order("id", { ascending: true }),
       ]);
 
-      setEmpresas(
-        (empList.data || []).map((e: any) => ({
+      const empresasOrdenadas: EmpresaOption[] = (empList.data || [])
+        .map((e: any) => ({
           id: Number(e.id),
           nombre:
             String(e.razon_social || "").trim() ||
@@ -528,7 +604,11 @@ function ConstructorInformesEntesControlContenido() {
             String(e.nombre || "").trim() ||
             `Empresa #${e.id}`,
         }))
-      );
+        .sort((a, b) =>
+          a.nombre.localeCompare(b.nombre, "es", { sensitivity: "base" })
+        );
+
+      setEmpresas(empresasOrdenadas);
 
       setSucursales(
         (sucList.data || []).map((s: any) => ({
@@ -551,16 +631,6 @@ function ConstructorInformesEntesControlContenido() {
     init();
   }, [router, searchParams, cargarDatos]);
 
-  const empresaNombre = useMemo(() => {
-    const found = empresas.find((e) => String(e.id) === String(empresaId));
-    if (found) return found.nombre.toUpperCase();
-    const localEmp =
-      typeof window !== "undefined"
-        ? window.localStorage.getItem("empresa_activa_nombre")
-        : null;
-    return (localEmp || "EMPRESA ACTIVA").toUpperCase();
-  }, [empresas, empresaId]);
-
   const sucursalesEmpresa = useMemo(
     () =>
       sucursales.filter(
@@ -569,11 +639,30 @@ function ConstructorInformesEntesControlContenido() {
     [sucursales, empresaId]
   );
 
-  const sucursalNombre = useMemo(() => {
-    if (!sucursalId) return "TODAS LAS SUCURSALES";
-    const found = sucursales.find((s) => String(s.id) === String(sucursalId));
-    return found ? found.nombre.toUpperCase() : "SUCURSAL";
-  }, [sucursales, sucursalId]);
+  const handleSeleccionarEmpresa = (val: string) => {
+    setEmpresaId(val);
+    setSucursalId("");
+    setPlantillaActivaId("");
+    setNombrePlantilla("");
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem("empresa_activa", val);
+      window.localStorage.removeItem("sucursal_activa");
+      const found = empresas.find((e) => String(e.id) === String(val));
+      if (found) {
+        window.localStorage.setItem("empresa_activa_nombre", found.nombre);
+      }
+    }
+    if (val) {
+      cargarDatos(val);
+    }
+  };
+
+  const handleSeleccionarSucursal = (val: string) => {
+    setSucursalId(val);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem("sucursal_activa", val);
+    }
+  };
 
   const toggleTabla = (tabla: TablaOrigen) => {
     const prefijo = PREFIJO_POR_TABLA[tabla];
@@ -624,7 +713,7 @@ function ConstructorInformesEntesControlContenido() {
     setTimeout(() => setAvisoPlantilla(""), 3500);
   };
 
-  const guardarPlantillaActual = () => {
+  const guardarPlantillaActual = async () => {
     const prefijosActivos = tablasSeleccionadas.map((t) => PREFIJO_POR_TABLA[t]);
     const camposFiltrados = camposSeleccionados.filter((clave) =>
       prefijosActivos.some((pref) => clave.startsWith(pref))
@@ -647,6 +736,7 @@ function ConstructorInformesEntesControlContenido() {
     let actualizadas: PlantillaInformeControl[];
     let tituloFinal: string;
     let idFinal: string;
+    let plantillaGuardar: PlantillaInformeControl;
 
     if (objetivo) {
       const cambioNombreANuevo =
@@ -663,49 +753,76 @@ function ConstructorInformesEntesControlContenido() {
       if (cambioNombreANuevo) {
         tituloFinal = nombreLimpio;
         idFinal = `plantilla-${Date.now()}`;
-        const nueva: PlantillaInformeControl = {
+        plantillaGuardar = {
           id: idFinal,
           nombre: tituloFinal,
           tablas: [...tablasSeleccionadas],
           campos: camposFiltrados,
           creadaEn: fechaHoy,
         };
-        actualizadas = [nueva, ...plantillas];
+        actualizadas = [plantillaGuardar, ...plantillas];
       } else {
         tituloFinal = nombreLimpio || objetivo.nombre;
         idFinal = objetivo.id;
+        plantillaGuardar = {
+          ...objetivo,
+          nombre: tituloFinal,
+          tablas: [...tablasSeleccionadas],
+          campos: camposFiltrados,
+          creadaEn: fechaHoy,
+        };
         actualizadas = plantillas.map((p) =>
-          p.id === objetivo.id
-            ? {
-                ...p,
-                nombre: tituloFinal,
-                tablas: [...tablasSeleccionadas],
-                campos: camposFiltrados,
-                creadaEn: fechaHoy,
-              }
-            : p
+          p.id === objetivo.id ? plantillaGuardar : p
         );
       }
     } else {
       tituloFinal =
         nombreLimpio || `Informe Control (${plantillas.length + 1})`;
       idFinal = `plantilla-${Date.now()}`;
-      const nueva: PlantillaInformeControl = {
+      plantillaGuardar = {
         id: idFinal,
         nombre: tituloFinal,
         tablas: [...tablasSeleccionadas],
         campos: camposFiltrados,
         creadaEn: fechaHoy,
       };
-      actualizadas = [nueva, ...plantillas];
+      actualizadas = [plantillaGuardar, ...plantillas];
     }
 
     setPlantillas(actualizadas);
     setPlantillaActivaId(idFinal);
     setNombrePlantilla(tituloFinal);
+
     if (typeof window !== "undefined") {
-      localStorage.setItem(claveStoragePlantillas, JSON.stringify(actualizadas));
+      try {
+        window.localStorage.setItem(
+          claveStoragePlantillas,
+          JSON.stringify(actualizadas)
+        );
+      } catch {
+        // Ignorar
+      }
     }
+
+    if (empresaId) {
+      try {
+        await supabase.from("plantillas_informes_control").upsert(
+          {
+            id: plantillaGuardar.id,
+            empresa_id: Number(empresaId),
+            usuario_id: usuarioId || null,
+            nombre: plantillaGuardar.nombre,
+            tablas: plantillaGuardar.tablas,
+            campos: plantillaGuardar.campos,
+            creada_en: plantillaGuardar.creadaEn,
+          },
+          { onConflict: "id" }
+        );
+      } catch {
+        // Si no existe la tabla en BD, queda persistida en localStorage
+      }
+    }
+
     setAvisoPlantilla(
       objetivo
         ? `Plantilla "${tituloFinal}" actualizada.`
@@ -728,7 +845,7 @@ function ConstructorInformesEntesControlContenido() {
     setTimeout(() => setAvisoPlantilla(""), 2500);
   };
 
-  const eliminarPlantilla = (id: string) => {
+  const eliminarPlantilla = async (id: string) => {
     const filtradas = plantillas.filter((p) => p.id !== id);
     setPlantillas(filtradas);
     if (plantillaActivaId === id) {
@@ -736,7 +853,19 @@ function ConstructorInformesEntesControlContenido() {
       setNombrePlantilla("");
     }
     if (typeof window !== "undefined") {
-      localStorage.setItem(claveStoragePlantillas, JSON.stringify(filtradas));
+      try {
+        window.localStorage.setItem(
+          claveStoragePlantillas,
+          JSON.stringify(filtradas)
+        );
+      } catch {
+        // Ignorar
+      }
+    }
+    try {
+      await supabase.from("plantillas_informes_control").delete().eq("id", id);
+    } catch {
+      // Ignorar
     }
   };
 
@@ -968,14 +1097,9 @@ function ConstructorInformesEntesControlContenido() {
               <ShieldCheck className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h1 className="text-base font-extrabold text-zinc-900 dark:text-zinc-100 leading-tight">
-                  3. Constructor de Informes Entes de Control
-                </h1>
-                <span className="text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 px-2.5 py-0.5 rounded-full border border-slate-300 dark:border-slate-700 whitespace-nowrap">
-                  TX-CRT-03
-                </span>
-              </div>
+              <h1 className="text-base font-extrabold text-zinc-900 dark:text-zinc-100 leading-tight whitespace-nowrap">
+                3. Constructor de Informes Entes de Control
+              </h1>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
                 Combina tablas, selecciona campos y guarda plantillas reutilizables para entes de control.
               </p>
@@ -984,26 +1108,55 @@ function ConstructorInformesEntesControlContenido() {
         </div>
 
         <div className="flex flex-wrap xl:flex-nowrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handleExportarExcel}
-            disabled={!mounted || exportando}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-50"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>{exportando ? "Exportando..." : "Exportar Excel"}</span>
-          </button>
+          <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs">
+            <div className="flex items-center gap-1.5">
+              <Building2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <select
+                aria-label="Empresa activa"
+                value={empresaId}
+                disabled={empresas.length <= 1}
+                onChange={(e) => handleSeleccionarEmpresa(e.target.value)}
+                className="bg-transparent font-bold text-indigo-600 dark:text-indigo-400 focus:outline-none cursor-pointer disabled:cursor-default max-w-[170px] truncate"
+              >
+                {empresas.map((emp) => (
+                  <option
+                    key={emp.id}
+                    value={emp.id}
+                    className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                  >
+                    {emp.nombre}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-          <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs whitespace-nowrap">
-            <span className="inline-flex items-center gap-1.5 font-bold text-indigo-600 dark:text-indigo-400">
-              <Building2 className="w-3.5 h-3.5 shrink-0" />
-              {empresaNombre}
-            </span>
             <span className="text-zinc-300 dark:text-zinc-600">|</span>
-            <span className="inline-flex items-center gap-1.5 font-medium text-zinc-600 dark:text-zinc-300">
+
+            <div className="flex items-center gap-1.5">
               <MapPin className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-              {sucursalNombre}
-            </span>
+              <select
+                aria-label="Sucursal activa"
+                value={sucursalId}
+                onChange={(e) => handleSeleccionarSucursal(e.target.value)}
+                className="bg-transparent font-semibold text-zinc-700 dark:text-zinc-200 focus:outline-none cursor-pointer max-w-[170px] truncate"
+              >
+                <option
+                  value=""
+                  className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                >
+                  Todas las sucursales
+                </option>
+                {sucursalesEmpresa.map((s) => (
+                  <option
+                    key={s.id}
+                    value={s.id}
+                    className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                  >
+                    {s.nombre}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs whitespace-nowrap">
@@ -1032,61 +1185,8 @@ function ConstructorInformesEntesControlContenido() {
         </div>
       )}
 
-      {/* PERIODO, EMPRESA, SUCURSAL Y BÚSQUEDA */}
-      <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-4 rounded-2xl shadow-sm grid grid-cols-1 md:grid-cols-12 gap-3">
-        <div className="md:col-span-3">
-          <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
-            Empresa
-          </label>
-          <select
-            value={empresaId}
-            onChange={(e) => {
-              const val = e.target.value;
-              setEmpresaId(val);
-              setSucursalId("");
-              if (val) cargarDatos(val);
-            }}
-            className="w-full px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-bold cursor-pointer"
-          >
-            {empresas.map((emp) => (
-              <option
-                key={emp.id}
-                value={emp.id}
-                className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
-              >
-                {emp.nombre}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="md:col-span-2">
-          <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
-            Sucursal
-          </label>
-          <select
-            value={sucursalId}
-            onChange={(e) => setSucursalId(e.target.value)}
-            className="w-full px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-semibold cursor-pointer"
-          >
-            <option
-              value=""
-              className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
-            >
-              Todas
-            </option>
-            {sucursalesEmpresa.map((s) => (
-              <option
-                key={s.id}
-                value={s.id}
-                className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
-              >
-                {s.nombre}
-              </option>
-            ))}
-          </select>
-        </div>
-
+      {/* PERIODO, FILTRO RÁPIDO Y EXPORTAR EXCEL */}
+      <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-4 rounded-2xl shadow-sm grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
         <div className="md:col-span-2">
           <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
             Fecha Desde *
@@ -1117,7 +1217,7 @@ function ConstructorInformesEntesControlContenido() {
           </div>
         </div>
 
-        <div className="md:col-span-3">
+        <div className="md:col-span-6">
           <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
             Filtro rápido en resultado
           </label>
@@ -1131,6 +1231,18 @@ function ConstructorInformesEntesControlContenido() {
               className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-zinc-300 dark:border-zinc-600 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-semibold"
             />
           </div>
+        </div>
+
+        <div className="md:col-span-2 flex md:justify-end">
+          <button
+            type="button"
+            onClick={handleExportarExcel}
+            disabled={!mounted || exportando}
+            className="w-full md:w-auto inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{exportando ? "Exportando..." : "Exportar Excel"}</span>
+          </button>
         </div>
       </div>
 

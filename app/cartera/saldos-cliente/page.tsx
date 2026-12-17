@@ -394,12 +394,12 @@ function SaldosPorClienteContenido() {
               .select("*")
               .in("id", idsPermitidos)
               .order("id", { ascending: true })
-          : Promise.resolve({ data: [] as any[] }),
+          : supabase.from("empresas").select("*").order("id", { ascending: true }),
         supabase.from("sucursales").select("*").order("id", { ascending: true }),
       ]);
 
-      setEmpresas(
-        (empList.data || []).map((e: any) => ({
+      const empresasOrdenadas: EmpresaOption[] = (empList.data || [])
+        .map((e: any) => ({
           id: Number(e.id),
           nombre:
             String(e.razon_social || "").trim() ||
@@ -407,7 +407,11 @@ function SaldosPorClienteContenido() {
             String(e.nombre || "").trim() ||
             `Empresa #${e.id}`,
         }))
-      );
+        .sort((a, b) =>
+          a.nombre.localeCompare(b.nombre, "es", { sensitivity: "base" })
+        );
+
+      setEmpresas(empresasOrdenadas);
 
       setSucursales(
         (sucList.data || []).map((s: any) => ({
@@ -435,16 +439,6 @@ function SaldosPorClienteContenido() {
     init();
   }, [router, searchParams, ejecutarConsultaSaldos]);
 
-  const empresaNombre = useMemo(() => {
-    const found = empresas.find((e) => String(e.id) === String(empresaId));
-    if (found) return found.nombre.toUpperCase();
-    const localEmp =
-      typeof window !== "undefined"
-        ? window.localStorage.getItem("empresa_activa_nombre")
-        : null;
-    return (localEmp || "EMPRESA ACTIVA").toUpperCase();
-  }, [empresas, empresaId]);
-
   const sucursalesEmpresa = useMemo(
     () =>
       sucursales.filter(
@@ -453,11 +447,37 @@ function SaldosPorClienteContenido() {
     [sucursales, empresaId]
   );
 
-  const sucursalNombre = useMemo(() => {
-    if (!sucursalId) return "TODAS LAS SUCURSALES";
-    const found = sucursales.find((s) => String(s.id) === String(sucursalId));
-    return found ? found.nombre.toUpperCase() : "SUCURSAL";
-  }, [sucursales, sucursalId]);
+  const handleSeleccionarEmpresa = (val: string) => {
+    setEmpresaId(val);
+    setSucursalId("");
+    setClienteFiltroKey("");
+    setModoVista("CONSOLIDADO");
+    setFacturaDetalle(null);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem("empresa_activa", val);
+      window.localStorage.removeItem("sucursal_activa");
+      const found = empresas.find((e) => String(e.id) === String(val));
+      if (found) {
+        window.localStorage.setItem("empresa_activa_nombre", found.nombre);
+      }
+    }
+    if (val) {
+      ejecutarConsultaSaldos(val, "", fechaCorte);
+    }
+  };
+
+  const handleSeleccionarSucursal = (val: string) => {
+    setSucursalId(val);
+    setClienteFiltroKey("");
+    setModoVista("CONSOLIDADO");
+    setFacturaDetalle(null);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem("sucursal_activa", val);
+    }
+    if (empresaId) {
+      ejecutarConsultaSaldos(empresaId, val, fechaCorte);
+    }
+  };
 
   const mapaTercerosPorNit = useMemo(() => {
     const map = new Map<string, TerceroCarteraInfo>();
@@ -492,8 +512,12 @@ function SaldosPorClienteContenido() {
 
     return facturasConMora.filter((f) => {
       if (soloConSaldo && f.totalAdeudado <= 0) return false;
-      if (clienteFiltroKey && normalizarDigitos(f.clienteKey) !== clienteFiltroKey)
+      if (
+        clienteFiltroKey &&
+        normalizarDigitos(f.clienteKey) !== clienteFiltroKey
+      ) {
         return false;
+      }
       if (tramoFiltro !== "TODOS" && f.tramo !== tramoFiltro) return false;
       if (
         minVal !== null &&
@@ -849,8 +873,8 @@ function SaldosPorClienteContenido() {
   }
 
   return (
-    <div className="max-w-7xl mx-auto px-4 py-6 space-y-5 text-xs">
-      {/* ENCABEZADO */}
+    <div className="max-w-7xl mx-auto px-4 py-5 space-y-4 text-xs">
+      {/* ENCABEZADO CON SELECTORES DE EMPRESA Y SUCURSAL */}
       <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 px-5 py-3.5 rounded-2xl shadow-sm flex flex-col xl:flex-row justify-between items-start xl:items-center gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <button
@@ -868,14 +892,9 @@ function SaldosPorClienteContenido() {
               <Layers className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h1 className="text-base font-extrabold text-zinc-900 dark:text-zinc-100 leading-tight">
-                  1. Saldos por Cliente y Consolidados
-                </h1>
-                <span className="text-[11px] font-semibold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 px-2.5 py-0.5 rounded-full border border-indigo-200/80 dark:border-indigo-800 whitespace-nowrap">
-                  TX-CRT-01
-                </span>
-              </div>
+              <h1 className="text-base font-extrabold text-zinc-900 dark:text-zinc-100 leading-tight whitespace-nowrap">
+                1. Saldos por Cliente y Consolidados
+              </h1>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
                 Saldos adeudados a fecha de corte, límite de deuda, % cumplido y control de bloqueo.
               </p>
@@ -884,26 +903,55 @@ function SaldosPorClienteContenido() {
         </div>
 
         <div className="flex flex-wrap xl:flex-nowrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handleExportarExcel}
-            disabled={!mounted || exportando}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-50"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>{exportando ? "Exportando..." : "Exportar Excel"}</span>
-          </button>
+          <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs">
+            <div className="flex items-center gap-1.5">
+              <Building2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <select
+                aria-label="Empresa activa"
+                value={empresaId}
+                disabled={empresas.length <= 1}
+                onChange={(e) => handleSeleccionarEmpresa(e.target.value)}
+                className="bg-transparent font-bold text-indigo-600 dark:text-indigo-400 focus:outline-none cursor-pointer disabled:cursor-default max-w-[170px] truncate"
+              >
+                {empresas.map((emp) => (
+                  <option
+                    key={emp.id}
+                    value={emp.id}
+                    className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                  >
+                    {emp.nombre}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-          <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs whitespace-nowrap">
-            <span className="inline-flex items-center gap-1.5 font-bold text-indigo-600 dark:text-indigo-400">
-              <Building2 className="w-3.5 h-3.5 shrink-0" />
-              {empresaNombre}
-            </span>
             <span className="text-zinc-300 dark:text-zinc-600">|</span>
-            <span className="inline-flex items-center gap-1.5 font-medium text-zinc-600 dark:text-zinc-300">
+
+            <div className="flex items-center gap-1.5">
               <MapPin className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-              {sucursalNombre}
-            </span>
+              <select
+                aria-label="Sucursal activa"
+                value={sucursalId}
+                onChange={(e) => handleSeleccionarSucursal(e.target.value)}
+                className="bg-transparent font-semibold text-zinc-700 dark:text-zinc-200 focus:outline-none cursor-pointer max-w-[170px] truncate"
+              >
+                <option
+                  value=""
+                  className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                >
+                  Todas las sucursales
+                </option>
+                {sucursalesEmpresa.map((s) => (
+                  <option
+                    key={s.id}
+                    value={s.id}
+                    className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                  >
+                    {s.nombre}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs whitespace-nowrap">
@@ -920,150 +968,99 @@ function SaldosPorClienteContenido() {
         </div>
       </div>
 
-      {/* PARÁMETROS DE CORTE Y FILTROS */}
-      <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-4 rounded-2xl shadow-sm space-y-3">
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-          <div className="md:col-span-3">
-            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
-              Empresa
-            </label>
-            <select
-              value={empresaId}
-              onChange={(e) => {
-                const val = e.target.value;
-                setEmpresaId(val);
-                setSucursalId("");
-                setClienteFiltroKey("");
-                setModoVista("CONSOLIDADO");
-                setFacturaDetalle(null);
-                if (val) ejecutarConsultaSaldos(val, "", fechaCorte);
-              }}
-              className="w-full px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-bold cursor-pointer"
-            >
-              {empresas.map((emp) => (
-                <option
-                  key={emp.id}
-                  value={emp.id}
-                  className="dark:bg-zinc-900"
-                >
-                  {emp.nombre}
-                </option>
-              ))}
-            </select>
-          </div>
+      {/* FILA ÚNICA DE FILTROS, FECHA DE CORTE Y EXPORTAR EXCEL */}
+      <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-3 rounded-2xl shadow-sm">
+        <div className="flex flex-wrap xl:flex-nowrap items-end justify-between gap-2">
+          <div className="flex flex-wrap xl:flex-nowrap items-end gap-2 flex-1 min-w-0">
+            <div className="shrink-0">
+              <label className="block text-[10px] font-semibold text-zinc-500 mb-0.5">
+                Fecha de Corte *
+              </label>
+              <div className="relative">
+                <Calendar className="w-3 h-3 text-zinc-400 left-2 top-1/2 -translate-y-1/2 absolute pointer-events-none" />
+                <input
+                  type="date"
+                  aria-label="Fecha de Corte"
+                  value={fechaCorte}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setFechaCorte(val);
+                    if (empresaId && val) {
+                      ejecutarConsultaSaldos(empresaId, sucursalId, val);
+                    }
+                  }}
+                  className="w-[146px] pl-6 pr-2 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-mono font-bold text-[11px]"
+                />
+              </div>
+            </div>
 
-          <div className="md:col-span-3">
-            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
-              Sucursal
-            </label>
-            <select
-              value={sucursalId}
-              onChange={(e) => {
-                const val = e.target.value;
-                setSucursalId(val);
-                ejecutarConsultaSaldos(empresaId, val, fechaCorte);
-              }}
-              className="w-full px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-semibold cursor-pointer"
-            >
-              <option value="" className="dark:bg-zinc-900">
-                Todas las sucursales
-              </option>
-              {sucursalesEmpresa.map((s) => (
-                <option key={s.id} value={s.id} className="dark:bg-zinc-900">
-                  {s.nombre}
+            <div className="shrink-0">
+              <label className="block text-[10px] font-semibold text-zinc-500 mb-0.5">
+                Tramo de Vencimiento
+              </label>
+              <select
+                aria-label="Tramo de Vencimiento"
+                value={tramoFiltro}
+                onChange={(e) => setTramoFiltro(e.target.value as FiltroTramo)}
+                className="px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-semibold text-xs cursor-pointer"
+              >
+                <option value="TODOS" className="dark:bg-zinc-900">
+                  Todos los tramos
                 </option>
-              ))}
-            </select>
-          </div>
+                <option value="POR_VENCER" className="dark:bg-zinc-900">
+                  Por vencer
+                </option>
+                <option value="1_30" className="dark:bg-zinc-900">
+                  1 - 30 días
+                </option>
+                <option value="31_60" className="dark:bg-zinc-900">
+                  31 - 60 días
+                </option>
+                <option value="61_90" className="dark:bg-zinc-900">
+                  61 - 90 días
+                </option>
+                <option value="91_180" className="dark:bg-zinc-900">
+                  91 - 180 días
+                </option>
+                <option value="MAS_180" className="dark:bg-zinc-900">
+                  &gt; 180 días
+                </option>
+              </select>
+            </div>
 
-          <div className="md:col-span-3">
-            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
-              Fecha de Corte *
-            </label>
-            <div className="relative">
-              <Calendar className="w-3.5 h-3.5 text-zinc-400 left-2.5 top-1/2 -translate-y-1/2 absolute pointer-events-none" />
+            <div className="flex-1 min-w-[180px]">
+              <label className="block text-[10px] font-semibold text-zinc-500 mb-0.5">
+                Cliente / Proveedor
+              </label>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-zinc-400 left-2.5 top-1/2 -translate-y-1/2 absolute pointer-events-none" />
+                <input
+                  type="text"
+                  value={busqueda}
+                  onChange={(e) => setBusqueda(e.target.value)}
+                  placeholder="Buscar por NIT o nombre..."
+                  aria-label="Buscar cliente o proveedor por NIT o nombre"
+                  className="w-full pl-8 pr-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 font-semibold text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="shrink-0">
+              <label className="block text-[10px] font-semibold text-zinc-500 mb-0.5">
+                Saldo Mín. ($)
+              </label>
               <input
-                type="date"
-                value={fechaCorte}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setFechaCorte(val);
-                  if (empresaId && val) {
-                    ejecutarConsultaSaldos(empresaId, sucursalId, val);
-                  }
-                }}
-                className="w-full pl-8 pr-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-mono font-bold"
+                type="number"
+                step="any"
+                aria-label="Saldo Mínimo"
+                value={saldoMinimo}
+                onChange={(e) => setSaldoMinimo(e.target.value)}
+                placeholder="0"
+                className={`w-[105px] px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-mono text-right text-xs ${SIN_FLECHAS_NUM}`}
               />
             </div>
-          </div>
 
-          <div className="md:col-span-3">
-            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
-              Tramo de Vencimiento
-            </label>
-            <select
-              value={tramoFiltro}
-              onChange={(e) => setTramoFiltro(e.target.value as FiltroTramo)}
-              className="w-full px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-semibold cursor-pointer"
-            >
-              <option value="TODOS" className="dark:bg-zinc-900">
-                Todos los tramos
-              </option>
-              <option value="POR_VENCER" className="dark:bg-zinc-900">
-                Por vencer
-              </option>
-              <option value="1_30" className="dark:bg-zinc-900">
-                1 - 30 días
-              </option>
-              <option value="31_60" className="dark:bg-zinc-900">
-                31 - 60 días
-              </option>
-              <option value="61_90" className="dark:bg-zinc-900">
-                61 - 90 días
-              </option>
-              <option value="91_180" className="dark:bg-zinc-900">
-                91 - 180 días
-              </option>
-              <option value="MAS_180" className="dark:bg-zinc-900">
-                &gt; 180 días
-              </option>
-            </select>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-          <div className="md:col-span-5">
-            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
-              Buscar Cliente / Proveedor
-            </label>
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-zinc-400 left-3 top-1/2 -translate-y-1/2 absolute pointer-events-none" />
-              <input
-                type="text"
-                value={busqueda}
-                onChange={(e) => setBusqueda(e.target.value)}
-                placeholder="NIT o nombre de cliente / proveedor..."
-                className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-semibold"
-              />
-            </div>
-          </div>
-
-          <div className="md:col-span-2">
-            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
-              Saldo Mínimo ($)
-            </label>
-            <input
-              type="number"
-              step="any"
-              value={saldoMinimo}
-              onChange={(e) => setSaldoMinimo(e.target.value)}
-              placeholder="0"
-              className={`w-full px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-mono text-right ${SIN_FLECHAS_NUM}`}
-            />
-          </div>
-
-          <div className="md:col-span-5 flex flex-wrap items-center justify-between gap-2 pb-1">
-            <label className="inline-flex items-center gap-1.5 font-semibold cursor-pointer">
+            <label className="inline-flex items-center gap-1.5 font-semibold cursor-pointer whitespace-nowrap shrink-0 pb-1.5">
               <input
                 type="checkbox"
                 checked={soloConSaldo}
@@ -1072,104 +1069,99 @@ function SaldosPorClienteContenido() {
               />
               <span>Solo saldo &gt; 0</span>
             </label>
-
-            {clienteFiltroKey && (
-              <button
-                type="button"
-                onClick={() => {
-                  setClienteFiltroKey("");
-                  setModoVista("CONSOLIDADO");
-                  setFacturaDetalle(null);
-                }}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-amber-200 bg-amber-50 text-amber-800 font-bold cursor-pointer"
-              >
-                <RotateCcw className="w-3 h-3" />
-                <span>Volver a Consolidado</span>
-              </button>
-            )}
           </div>
+
+          <button
+            type="button"
+            onClick={handleExportarExcel}
+            disabled={!mounted || exportando}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{exportando ? "Exportando..." : "Exportar Excel"}</span>
+          </button>
         </div>
       </div>
 
       {/* RESUMEN CONSOLIDADO A FECHA DE CORTE */}
       <div className="grid grid-cols-2 md:grid-cols-5 lg:grid-cols-10 gap-2">
-        <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-3 rounded-2xl">
-          <div className="text-[10px] font-bold uppercase text-zinc-500">
+        <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 px-2.5 py-2 rounded-2xl">
+          <div className="text-[9px] font-bold uppercase text-zinc-500 truncate">
             Saldo
           </div>
-          <div className="text-sm font-extrabold font-mono text-indigo-600 mt-0.5">
+          <div className="text-xs font-extrabold font-mono text-indigo-600 mt-0.5 whitespace-nowrap">
             {formatoMoneda(consolidadoGeneral.saldoTotal)}
           </div>
         </div>
-        <div className="bg-white dark:bg-zinc-900 border border-indigo-200 dark:border-indigo-800/60 p-3 rounded-2xl">
-          <div className="text-[10px] font-bold uppercase text-indigo-700 dark:text-indigo-400">
+        <div className="bg-white dark:bg-zinc-900 border border-indigo-200 dark:border-indigo-800/60 px-2.5 py-2 rounded-2xl">
+          <div className="text-[9px] font-bold uppercase text-indigo-700 dark:text-indigo-400 truncate">
             Límite Deuda
           </div>
-          <div className="text-sm font-extrabold font-mono text-indigo-700 dark:text-indigo-300 mt-0.5">
+          <div className="text-xs font-extrabold font-mono text-indigo-700 dark:text-indigo-300 mt-0.5 whitespace-nowrap">
             {formatoMoneda(consolidadoGeneral.limiteConsolidado)}
           </div>
         </div>
-        <div className="bg-white dark:bg-zinc-900 border border-indigo-200 dark:border-indigo-800/60 p-3 rounded-2xl">
-          <div className="text-[10px] font-bold uppercase text-indigo-700 dark:text-indigo-400">
+        <div className="bg-white dark:bg-zinc-900 border border-indigo-200 dark:border-indigo-800/60 px-2.5 py-2 rounded-2xl">
+          <div className="text-[9px] font-bold uppercase text-indigo-700 dark:text-indigo-400 truncate">
             % Cumplido
           </div>
-          <div className="text-sm font-extrabold font-mono text-indigo-700 dark:text-indigo-300 mt-0.5">
+          <div className="text-xs font-extrabold font-mono text-indigo-700 dark:text-indigo-300 mt-0.5 whitespace-nowrap">
             {formatoPorcentaje(consolidadoGeneral.porcentajeCumplido)}
           </div>
         </div>
-        <div className="bg-white dark:bg-zinc-900 border border-amber-200 dark:border-amber-800/60 p-3 rounded-2xl">
-          <div className="text-[10px] font-bold uppercase text-amber-700 dark:text-amber-400">
+        <div className="bg-white dark:bg-zinc-900 border border-amber-200 dark:border-amber-800/60 px-2.5 py-2 rounded-2xl">
+          <div className="text-[9px] font-bold uppercase text-amber-700 dark:text-amber-400 truncate">
             Mora Pendiente
           </div>
-          <div className="text-sm font-extrabold font-mono text-amber-700 dark:text-amber-300 mt-0.5">
+          <div className="text-xs font-extrabold font-mono text-amber-700 dark:text-amber-300 mt-0.5 whitespace-nowrap">
             {formatoMoneda(consolidadoGeneral.moraPendiente)}
           </div>
         </div>
-        <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-3 rounded-2xl">
-          <div className="text-[10px] font-bold uppercase text-zinc-500">
+        <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 px-2.5 py-2 rounded-2xl">
+          <div className="text-[9px] font-bold uppercase text-zinc-500 truncate">
             Por Vencer
           </div>
-          <div className="text-sm font-extrabold font-mono text-emerald-700 mt-0.5">
+          <div className="text-xs font-extrabold font-mono text-emerald-700 mt-0.5 whitespace-nowrap">
             {formatoMoneda(consolidadoGeneral.porVencer)}
           </div>
         </div>
-        <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-3 rounded-2xl">
-          <div className="text-[10px] font-bold uppercase text-zinc-500">
+        <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 px-2.5 py-2 rounded-2xl">
+          <div className="text-[9px] font-bold uppercase text-zinc-500 truncate">
             1 - 30 Días
           </div>
-          <div className="text-sm font-extrabold font-mono text-amber-700 mt-0.5">
+          <div className="text-xs font-extrabold font-mono text-amber-700 mt-0.5 whitespace-nowrap">
             {formatoMoneda(consolidadoGeneral.d1_30)}
           </div>
         </div>
-        <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-3 rounded-2xl">
-          <div className="text-[10px] font-bold uppercase text-zinc-500">
+        <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 px-2.5 py-2 rounded-2xl">
+          <div className="text-[9px] font-bold uppercase text-zinc-500 truncate">
             31 - 60 Días
           </div>
-          <div className="text-sm font-extrabold font-mono text-orange-700 mt-0.5">
+          <div className="text-xs font-extrabold font-mono text-orange-700 mt-0.5 whitespace-nowrap">
             {formatoMoneda(consolidadoGeneral.d31_60)}
           </div>
         </div>
-        <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-3 rounded-2xl">
-          <div className="text-[10px] font-bold uppercase text-zinc-500">
+        <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 px-2.5 py-2 rounded-2xl">
+          <div className="text-[9px] font-bold uppercase text-zinc-500 truncate">
             61 - 90 Días
           </div>
-          <div className="text-sm font-extrabold font-mono text-red-600 mt-0.5">
+          <div className="text-xs font-extrabold font-mono text-red-600 mt-0.5 whitespace-nowrap">
             {formatoMoneda(consolidadoGeneral.d61_90)}
           </div>
         </div>
-        <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-3 rounded-2xl">
-          <div className="text-[10px] font-bold uppercase text-zinc-500">
+        <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 px-2.5 py-2 rounded-2xl">
+          <div className="text-[9px] font-bold uppercase text-zinc-500 truncate">
             91 - 180 Días
           </div>
-          <div className="text-sm font-extrabold font-mono text-red-700 mt-0.5">
+          <div className="text-xs font-extrabold font-mono text-red-700 mt-0.5 whitespace-nowrap">
             {formatoMoneda(consolidadoGeneral.d91_180)}
           </div>
         </div>
-        <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-3 rounded-2xl">
-          <div className="text-[10px] font-bold uppercase text-zinc-500">
+        <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 px-2.5 py-2 rounded-2xl">
+          <div className="text-[9px] font-bold uppercase text-zinc-500 truncate">
             &gt; 180 Días
           </div>
-          <div className="text-sm font-extrabold font-mono text-rose-800 mt-0.5">
+          <div className="text-xs font-extrabold font-mono text-rose-800 mt-0.5 whitespace-nowrap">
             {formatoMoneda(consolidadoGeneral.mas180)}
           </div>
         </div>
@@ -1177,7 +1169,7 @@ function SaldosPorClienteContenido() {
 
       {/* TABLA PRINCIPAL: CONSOLIDADO (CLICK PARA VER FACTURAS + CHECKBOX BLOQUEO) */}
       <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-sm overflow-hidden">
-        <div className="px-4 py-2.5 border-b border-zinc-100 dark:border-zinc-800 flex items-center justify-between font-bold text-zinc-800 dark:text-zinc-200">
+        <div className="px-4 py-2.5 border-b border-zinc-100 dark:border-zinc-800 flex items-center justify-between gap-2 font-bold text-zinc-800 dark:text-zinc-200">
           <span>
             {!mostrarFacturas
               ? `Saldos Consolidados (${
@@ -1187,9 +1179,26 @@ function SaldosPorClienteContenido() {
                   cargandoSaldos ? "..." : facturasFiltradas.length
                 })`}
           </span>
-          <span className="text-[11px] font-mono text-zinc-500">
-            Corte: {fechaCorte || "—"}
-          </span>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {clienteFiltroKey && (
+              <button
+                type="button"
+                onClick={() => {
+                  setClienteFiltroKey("");
+                  setModoVista("CONSOLIDADO");
+                  setFacturaDetalle(null);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-amber-200 bg-amber-50 text-amber-800 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Consolidado</span>
+              </button>
+            )}
+            <span className="text-[11px] font-mono text-zinc-500">
+              Corte: {fechaCorte || "—"}
+            </span>
+          </div>
         </div>
 
         <div className="overflow-x-auto">

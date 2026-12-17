@@ -393,8 +393,8 @@ function CalculoMoraContenido() {
         supabase.from("sucursales").select("*").order("id", { ascending: true }),
       ]);
 
-      setEmpresas(
-        (empList.data || []).map((e: any) => ({
+      const empresasOrdenadas: EmpresaOption[] = (empList.data || [])
+        .map((e: any) => ({
           id: Number(e.id),
           nombre:
             String(e.razon_social || "").trim() ||
@@ -402,7 +402,11 @@ function CalculoMoraContenido() {
             String(e.nombre || "").trim() ||
             `Empresa #${e.id}`,
         }))
-      );
+        .sort((a, b) =>
+          a.nombre.localeCompare(b.nombre, "es", { sensitivity: "base" })
+        );
+
+      setEmpresas(empresasOrdenadas);
 
       setSucursales(
         (sucList.data || []).map((s: any) => ({
@@ -429,12 +433,6 @@ function CalculoMoraContenido() {
     init();
   }, [router, searchParams, cargarDatosBaseEmpresa, obtenerTasaAutomatica]);
 
-  const empresaNombre = useMemo(() => {
-    const found = empresas.find((e) => String(e.id) === String(empresaId));
-    if (found) return found.nombre.toUpperCase();
-    return "EMPRESA ACTIVA";
-  }, [empresas, empresaId]);
-
   const sucursalesEmpresa = useMemo(
     () =>
       sucursales.filter(
@@ -443,11 +441,39 @@ function CalculoMoraContenido() {
     [sucursales, empresaId]
   );
 
-  const sucursalNombre = useMemo(() => {
-    if (!sucursalId) return "TODAS LAS SUCURSALES";
-    const found = sucursales.find((s) => String(s.id) === String(sucursalId));
-    return found ? found.nombre.toUpperCase() : "SUCURSAL";
-  }, [sucursales, sucursalId]);
+  const handleSeleccionarEmpresa = (val: string) => {
+    setEmpresaId(val);
+    setSucursalId("");
+    setDetalleFacturasMora([]);
+    setFilasCalculadas([]);
+    setClaseDocumentoId("");
+    setParamClase({
+      debitoId: null,
+      creditoId: null,
+      ivaId: null,
+      debitoLabel: "Sin parametrizar",
+      creditoLabel: "Sin parametrizar",
+      ivaLabel: "No aplica",
+    });
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem("empresa_activa", val);
+      window.localStorage.removeItem("sucursal_activa");
+      const found = empresas.find((e) => String(e.id) === String(val));
+      if (found) {
+        window.localStorage.setItem("empresa_activa_nombre", found.nombre);
+      }
+    }
+    if (val) {
+      cargarDatosBaseEmpresa(val);
+    }
+  };
+
+  const handleSeleccionarSucursal = (val: string) => {
+    setSucursalId(val);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem("sucursal_activa", val);
+    }
+  };
 
   const ejecutarCalculoMora = useCallback(async () => {
     setMensajeEstado(null);
@@ -491,7 +517,6 @@ function CalculoMoraContenido() {
       const corteIso =
         toFechaIso(fechaProceso) || new Date().toISOString().slice(0, 10);
 
-      // Mapear último corte de mora ya causado y saldo de mora previa pendiente por factura_emitida_id
       const ultimoCortePorFactura = new Map<string, string>();
       const moraPreviaPendientePorFactura = new Map<string, number>();
 
@@ -546,12 +571,10 @@ function CalculoMoraContenido() {
         const fId = String(fac.id);
         const ultimoCorteCausado = ultimoCortePorFactura.get(fId);
 
-        // Si ya fue causada hasta una fecha >= fechaProceso, no volver a liquidar el mismo período
         if (ultimoCorteCausado && ultimoCorteCausado >= corteIso) {
           continue;
         }
 
-        // Iniciar desde la fecha posterior al último corte ya causado (si existe), o desde la fecha base
         const fechaInicioCalculo =
           ultimoCorteCausado && ultimoCorteCausado > fechaBaseOriginal
             ? ultimoCorteCausado
@@ -597,7 +620,6 @@ function CalculoMoraContenido() {
           ((saldoBase * (tasaNum / 100) * diasMora) / 365).toFixed(2)
         );
 
-        // Regla Art. 447 (parágrafo): IVA solo sobre la mora del capital neto si la factura original tuvo IVA
         const subtotalFac = Number(fac.subtotal ?? 0);
         const ivaFac = Number(fac.iva ?? 0);
         let ivaMora = 0;
@@ -984,6 +1006,7 @@ function CalculoMoraContenido() {
             type="button"
             onClick={() => router.push("/cartera")}
             title="Volver a Cartera y Cobranza"
+            aria-label="Volver a Cartera y Cobranza"
             className="inline-flex items-center justify-center p-2.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition cursor-pointer shrink-0"
           >
             <ArrowLeft className="w-4 h-4" />
@@ -994,14 +1017,9 @@ function CalculoMoraContenido() {
               <Percent className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h1 className="text-base font-extrabold text-zinc-900 dark:text-zinc-100 leading-tight">
-                  Cálculo de Mora y Reconocimiento NIIF
-                </h1>
-                <span className="text-[11px] font-semibold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 px-2.5 py-0.5 rounded-full border border-amber-200 dark:border-amber-800 whitespace-nowrap">
-                  MORA-NIIF
-                </span>
-              </div>
+              <h1 className="text-base font-extrabold text-zinc-900 dark:text-zinc-100 leading-tight whitespace-nowrap">
+                Cálculo de Mora y Reconocimiento NIIF
+              </h1>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
                 Liquidación de intereses moratorios a fecha de corte, control anti-duplicidad y causación NIIF.
               </p>
@@ -1010,26 +1028,55 @@ function CalculoMoraContenido() {
         </div>
 
         <div className="flex flex-wrap xl:flex-nowrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handleExportarExcel}
-            disabled={!mounted || exportando}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-50"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>{exportando ? "Exportando..." : "Exportar Excel"}</span>
-          </button>
+          <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs">
+            <div className="flex items-center gap-1.5">
+              <Building2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <select
+                aria-label="Empresa activa"
+                value={empresaId}
+                disabled={empresas.length <= 1}
+                onChange={(e) => handleSeleccionarEmpresa(e.target.value)}
+                className="bg-transparent font-bold text-indigo-600 dark:text-indigo-400 focus:outline-none cursor-pointer disabled:cursor-default max-w-[170px] truncate"
+              >
+                {empresas.map((emp) => (
+                  <option
+                    key={emp.id}
+                    value={emp.id}
+                    className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                  >
+                    {emp.nombre}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-          <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs whitespace-nowrap">
-            <span className="inline-flex items-center gap-1.5 font-bold text-indigo-600 dark:text-indigo-400">
-              <Building2 className="w-3.5 h-3.5 shrink-0" />
-              {empresaNombre}
-            </span>
             <span className="text-zinc-300 dark:text-zinc-600">|</span>
-            <span className="inline-flex items-center gap-1.5 font-medium text-zinc-600 dark:text-zinc-300">
+
+            <div className="flex items-center gap-1.5">
               <MapPin className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-              {sucursalNombre}
-            </span>
+              <select
+                aria-label="Sucursal activa"
+                value={sucursalId}
+                onChange={(e) => handleSeleccionarSucursal(e.target.value)}
+                className="bg-transparent font-semibold text-zinc-700 dark:text-zinc-200 focus:outline-none cursor-pointer max-w-[170px] truncate"
+              >
+                <option
+                  value=""
+                  className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                >
+                  Todas las sucursales
+                </option>
+                {sucursalesEmpresa.map((s) => (
+                  <option
+                    key={s.id}
+                    value={s.id}
+                    className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                  >
+                    {s.nombre}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs whitespace-nowrap">
@@ -1060,163 +1107,126 @@ function CalculoMoraContenido() {
         </div>
       )}
 
-      {/* PARÁMETROS DEL PROCESO */}
-      <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-4 rounded-2xl shadow-sm space-y-4">
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-          <div className="md:col-span-3">
-            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
-              Empresa
-            </label>
-            <select
-              value={empresaId}
-              onChange={(e) => {
-                const val = e.target.value;
-                setEmpresaId(val);
-                setSucursalId("");
-                setDetalleFacturasMora([]);
-                setFilasCalculadas([]);
-                setClaseDocumentoId("");
-                setParamClase({
-                  debitoId: null,
-                  creditoId: null,
-                  ivaId: null,
-                  debitoLabel: "Sin parametrizar",
-                  creditoLabel: "Sin parametrizar",
-                  ivaLabel: "No aplica",
-                });
-                if (val) cargarDatosBaseEmpresa(val);
-              }}
-              className="w-full px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-bold cursor-pointer"
-            >
-              {empresas.map((emp) => (
-                <option key={emp.id} value={emp.id}>
-                  {emp.nombre}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="md:col-span-2">
-            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
-              Sucursal
-            </label>
-            <select
-              value={sucursalId}
-              onChange={(e) => setSucursalId(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-semibold cursor-pointer"
-            >
-              <option value="">Todas</option>
-              {sucursalesEmpresa.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.nombre}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="md:col-span-2">
-            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
-              Fecha del Proceso *
-            </label>
-            <div className="relative">
-              <Calendar className="w-3.5 h-3.5 text-zinc-400 left-2.5 top-1/2 -translate-y-1/2 absolute pointer-events-none" />
-              <input
-                type="date"
-                value={fechaProceso}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setFechaProceso(val);
-                  obtenerTasaAutomatica(val);
-                }}
-                className="w-full pl-8 pr-2 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-mono font-bold"
-              />
-            </div>
-          </div>
-
-          <div className="md:col-span-2">
-            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
-              Modo de Cálculo
-            </label>
-            <select
-              value={modoCalculo}
-              onChange={(e) => setModoCalculo(e.target.value as ModoCalculo)}
-              className="w-full px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-bold cursor-pointer"
-            >
-              <option value="POR_CLIENTE">Por cliente</option>
-              <option value="CONSOLIDADO">Consolidado</option>
-            </select>
-          </div>
-
-          <div className="md:col-span-3">
-            <div className="flex items-center justify-between mb-1">
-              <label className="text-[11px] font-semibold text-zinc-500">
-                Tasa Mora (% E.A.) Editable
+      {/* PARÁMETROS DEL PROCESO EN UNA SOLA FILA */}
+      <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-3 rounded-2xl shadow-sm">
+        <div className="flex flex-wrap xl:flex-nowrap items-end justify-between gap-2">
+          <div className="flex flex-wrap xl:flex-nowrap items-end gap-2 flex-1 min-w-0">
+            <div className="shrink-0">
+              <label className="block text-[10px] font-semibold text-zinc-500 mb-0.5">
+                Fecha del Proceso *
               </label>
-              <button
-                type="button"
-                onClick={() => obtenerTasaAutomatica(fechaProceso)}
-                disabled={cargandoTasa}
-                title="Consultar tasa automática"
-                className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-600 hover:underline cursor-pointer"
-              >
-                <RefreshCw
-                  className={`w-3 h-3 ${cargandoTasa ? "animate-spin" : ""}`}
+              <div className="relative">
+                <Calendar className="w-3 h-3 text-zinc-400 left-2 top-1/2 -translate-y-1/2 absolute pointer-events-none" />
+                <input
+                  type="date"
+                  aria-label="Fecha del Proceso"
+                  value={fechaProceso}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setFechaProceso(val);
+                    obtenerTasaAutomatica(val);
+                  }}
+                  className="w-[142px] pl-6 pr-2 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-mono font-bold text-[11px]"
                 />
-                <span>{cargandoTasa ? "Consultando..." : "BanRep"}</span>
-              </button>
+              </div>
             </div>
-            <input
-              type="number"
-              step="0.01"
-              value={tasaMoraAnual}
-              onChange={(e) => setTasaMoraAnual(e.target.value)}
-              className={`w-full px-2.5 py-1.5 rounded-xl border border-zinc-300 dark:border-zinc-600 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-mono font-bold text-right ${SIN_FLECHAS_NUM}`}
-            />
-            <p className="text-[10px] text-zinc-400 mt-0.5 truncate">
-              {origenTasa}
-            </p>
-          </div>
-        </div>
 
-        {/* FECHA BASE EXCLUYENTE + BOTÓN EJECUTAR */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-zinc-100 dark:border-zinc-800">
-          <div className="flex flex-wrap items-center gap-4">
-            <span className="text-[11px] font-bold text-zinc-600 dark:text-zinc-300">
-              Fecha para cálculo de mora:
-            </span>
+            <div className="shrink-0">
+              <label className="block text-[10px] font-semibold text-zinc-500 mb-0.5">
+                Modo de Cálculo
+              </label>
+              <select
+                aria-label="Modo de Cálculo"
+                value={modoCalculo}
+                onChange={(e) => setModoCalculo(e.target.value as ModoCalculo)}
+                className="px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-bold text-xs cursor-pointer"
+              >
+                <option value="POR_CLIENTE" className="dark:bg-zinc-900">
+                  Por cliente
+                </option>
+                <option value="CONSOLIDADO" className="dark:bg-zinc-900">
+                  Consolidado
+                </option>
+              </select>
+            </div>
 
-            <label className="inline-flex items-center gap-1.5 font-semibold text-zinc-700 dark:text-zinc-200 cursor-pointer">
+            <div className="shrink-0">
+              <div className="flex items-center justify-between gap-2 mb-0.5">
+                <label className="text-[10px] font-semibold text-zinc-500 whitespace-nowrap">
+                  Tasa Mora (% E.A.)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => obtenerTasaAutomatica(fechaProceso)}
+                  disabled={cargandoTasa}
+                  title={origenTasa}
+                  className="inline-flex items-center gap-0.5 text-[10px] font-bold text-indigo-600 hover:underline cursor-pointer whitespace-nowrap"
+                >
+                  <RefreshCw
+                    className={`w-2.5 h-2.5 ${cargandoTasa ? "animate-spin" : ""}`}
+                  />
+                  <span>{cargandoTasa ? "..." : "BanRep"}</span>
+                </button>
+              </div>
               <input
-                type="checkbox"
-                checked={tipoFechaMora === "EMISION"}
-                onChange={() => setTipoFechaMora("EMISION")}
-                className="rounded cursor-pointer"
+                type="number"
+                step="0.01"
+                aria-label="Tasa Mora (% E.A.)"
+                value={tasaMoraAnual}
+                onChange={(e) => setTasaMoraAnual(e.target.value)}
+                className={`w-[88px] px-2 py-1.5 rounded-xl border border-zinc-300 dark:border-zinc-600 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-mono font-bold text-right text-xs ${SIN_FLECHAS_NUM}`}
               />
-              <span>Fecha Emisión</span>
-            </label>
+            </div>
 
-            <label className="inline-flex items-center gap-1.5 font-semibold text-zinc-700 dark:text-zinc-200 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={tipoFechaMora === "VENCIMIENTO"}
-                onChange={() => setTipoFechaMora("VENCIMIENTO")}
-                className="rounded cursor-pointer"
-              />
-              <span>Fecha Vencimiento</span>
-            </label>
+            <div className="flex items-center gap-2.5 pb-1.5 pl-1 shrink-0">
+              <span className="text-[10px] font-bold text-zinc-500 whitespace-nowrap">
+                Base mora:
+              </span>
+              <label className="inline-flex items-center gap-1 font-semibold text-zinc-700 dark:text-zinc-200 cursor-pointer whitespace-nowrap text-[11px]">
+                <input
+                  type="checkbox"
+                  checked={tipoFechaMora === "EMISION"}
+                  onChange={() => setTipoFechaMora("EMISION")}
+                  className="rounded cursor-pointer"
+                />
+                <span>Fecha Emisión</span>
+              </label>
+
+              <label className="inline-flex items-center gap-1 font-semibold text-zinc-700 dark:text-zinc-200 cursor-pointer whitespace-nowrap text-[11px]">
+                <input
+                  type="checkbox"
+                  checked={tipoFechaMora === "VENCIMIENTO"}
+                  onChange={() => setTipoFechaMora("VENCIMIENTO")}
+                  className="rounded cursor-pointer"
+                />
+                <span>Fecha Vencimiento</span>
+              </label>
+            </div>
           </div>
 
-          <button
-            type="button"
-            onClick={ejecutarCalculoMora}
-            disabled={procesandoCalculo}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer disabled:opacity-50"
-          >
-            <Calculator className="w-4 h-4" />
-            <span>
-              {procesandoCalculo ? "Calculando..." : "Ejecutar Cálculo de Mora"}
-            </span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={ejecutarCalculoMora}
+              disabled={procesandoCalculo}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            >
+              <Calculator className="w-3.5 h-3.5" />
+              <span>
+                {procesandoCalculo ? "Calculando..." : "Ejecutar Cálculo de Mora"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportarExcel}
+              disabled={!mounted || exportando}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{exportando ? "Exportando..." : "Exportar Excel"}</span>
+            </button>
+          </div>
         </div>
       </div>
 
