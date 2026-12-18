@@ -10,6 +10,7 @@ import {
   ArrowLeft,
   Building2,
   MapPin,
+  UserCheck,
   FileSpreadsheet,
   Plus,
   Trash2,
@@ -111,6 +112,12 @@ function getCookieValue(name: string): string | null {
     .split("; ")
     .find((row) => row.startsWith(`${name}=`));
   return match ? decodeURIComponent(match.split("=")[1]) : null;
+}
+
+function limpiarNombreSinCorreo(valor?: string | null): string {
+  const txt = String(valor || "").trim();
+  if (!txt || txt.includes("@")) return "";
+  return txt;
 }
 
 function formatoMoneda(val: number): string {
@@ -349,7 +356,6 @@ function parsearXmlNotaBasico(xmlText: string): DatosXmlNotaParsed {
     }
   }
 
-  // Referencia a la factura original (BillingReference / InvoiceDocumentReference)
   let numeroFacturaRef = "";
   let cufeFacturaRef = "";
 
@@ -387,7 +393,6 @@ function parsearXmlNotaBasico(xmlText: string): DatosXmlNotaParsed {
     }
   }
 
-  // Motivo / notas limpias
   const motivos: string[] = [];
   const respCode = doc.getElementsByTagNameNS("*", "ResponseCode")[0];
   const descEl = doc.getElementsByTagNameNS("*", "Description")[0];
@@ -456,7 +461,8 @@ function parsearXmlNotaBasico(xmlText: string): DatosXmlNotaParsed {
     subtotal: Number.isFinite(subtotal) ? subtotal : 0,
     impuestos: Number.isFinite(impuestos) ? impuestos : 0,
     montoTotal: Number.isFinite(montoTotal) ? montoTotal : 0,
-    motivo: motivoFinal && !esTextoLegalDian(motivoFinal) ? motivoFinal : undefined,
+    motivo:
+      motivoFinal && !esTextoLegalDian(motivoFinal) ? motivoFinal : undefined,
     emisorNit: emisorNit || undefined,
     emisorNombre: emisorNombre || undefined,
     numeroFacturaRef: numeroFacturaRef || undefined,
@@ -470,6 +476,9 @@ export default function NotasComprasInventarioPage() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [mounted, setMounted] = useState<boolean>(false);
+  const [usuarioNombre, setUsuarioNombre] = useState<string>("USUARIO ACTIVO");
+  const [tipoUsuario, setTipoUsuario] = useState<string>("OPERADOR");
+
   const [empresaId, setEmpresaId] = useState<string>("");
   const [sucursalId, setSucursalId] = useState<string>("");
   const [claseDocumentoId, setClaseDocumentoId] = useState<string>("");
@@ -550,14 +559,16 @@ export default function NotasComprasInventarioPage() {
 
   const cargarFacturasRef = useCallback(
     async (empNum: number, nitFiltro?: string) => {
-      const res = await listarFacturasProveedorParaNota(empNum, nitFiltro || null);
+      const res = await listarFacturasProveedorParaNota(
+        empNum,
+        nitFiltro || null
+      );
       if (res.success && Array.isArray(res.facturas)) {
         const mapeadas: FacturaRefOption[] = res.facturas.map((f: any) => ({
           id: String(f.id),
-          numero_factura: [f.prefijo, f.numero_factura]
-            .filter(Boolean)
-            .join("-")
-            .trim() || String(f.numero_factura || f.id),
+          numero_factura:
+            [f.prefijo, f.numero_factura].filter(Boolean).join("-").trim() ||
+            String(f.numero_factura || f.id),
           prefijo: String(f.prefijo || "").trim(),
           fecha_emision: String(f.fecha_emision || "").slice(0, 10),
           tercero_nit: String(f.tercero_nit || "").trim(),
@@ -623,17 +634,21 @@ export default function NotasComprasInventarioPage() {
             .order("nombre", { ascending: true }),
         ]);
 
-        const emps: EmpresaOption[] = (empRes.data || []).map((e: any) => ({
-          id: Number(e.id),
-          nombre:
-            String(e.razon_social || "").trim() ||
-            String(e.nombre_comercial || "").trim() ||
-            String(e.nombre || "").trim() ||
-            `Empresa #${e.id}`,
-          nit: String(
-            e.nit_identificacion || e.nit || e.numero_identificacion || ""
-          ).trim(),
-        }));
+        const emps: EmpresaOption[] = (empRes.data || [])
+          .map((e: any) => ({
+            id: Number(e.id),
+            nombre:
+              String(e.razon_social || "").trim() ||
+              String(e.nombre_comercial || "").trim() ||
+              String(e.nombre || "").trim() ||
+              `Empresa #${e.id}`,
+            nit: String(
+              e.nit_identificacion || e.nit || e.numero_identificacion || ""
+            ).trim(),
+          }))
+          .sort((a, b) =>
+            a.nombre.localeCompare(b.nombre, "es", { sensitivity: "base" })
+          );
         setEmpresas(emps);
 
         const sucs: SucursalOption[] = (sucRes.data || []).map((s: any) => ({
@@ -645,13 +660,9 @@ export default function NotasComprasInventarioPage() {
         }));
         setSucursales(sucs);
         const sucsEmp = sucs.filter((s) => s.empresa_id === empNum);
-        if (sucsEmp.length > 0) {
-          setSucursalId((prev) =>
-            sucsEmp.some((s) => String(s.id) === prev)
-              ? prev
-              : String(sucsEmp[0].id)
-          );
-        }
+        setSucursalId((prev) =>
+          prev && sucsEmp.some((s) => String(s.id) === prev) ? prev : ""
+        );
 
         const clases: ClaseDocOption[] = (clasesRes.data || []).map(
           (cd: any) => ({
@@ -724,11 +735,48 @@ export default function NotasComprasInventarioPage() {
         "";
 
       let uid: string | null = null;
+      let nombreUsr = "USUARIO ACTIVO";
+      let rolUsr = "OPERADOR";
+
       try {
         const { data: authData } = await client.auth.getUser();
         uid = authData?.user?.id || null;
         setUsuarioId(uid);
+
+        if (authData?.user) {
+          nombreUsr =
+            limpiarNombreSinCorreo(authData.user.user_metadata?.full_name) ||
+            limpiarNombreSinCorreo(authData.user.user_metadata?.name) ||
+            limpiarNombreSinCorreo(
+              [
+                authData.user.user_metadata?.nombres,
+                authData.user.user_metadata?.apellidos,
+              ]
+                .filter(Boolean)
+                .join(" ")
+            ) ||
+            limpiarNombreSinCorreo(authData.user.user_metadata?.nombre) ||
+            "USUARIO ACTIVO";
+        }
+
         if (uid) {
+          const { data: perfil } = await client
+            .from("usuarios")
+            .select("nombres, apellidos, nombre, tipo_usuario")
+            .eq("id", uid)
+            .maybeSingle();
+
+          if (perfil) {
+            const fullPerfil =
+              limpiarNombreSinCorreo(
+                [perfil.nombres, perfil.apellidos].filter(Boolean).join(" ")
+              ) || limpiarNombreSinCorreo((perfil as any).nombre);
+            if (fullPerfil) nombreUsr = fullPerfil;
+            if (perfil.tipo_usuario) {
+              rolUsr = String(perfil.tipo_usuario).trim().toUpperCase();
+            }
+          }
+
           const { data: perms } = await client
             .from("usuario_permisos_tx")
             .select("empresa_id, es_activa")
@@ -740,6 +788,9 @@ export default function NotasComprasInventarioPage() {
         // Fallback
       }
 
+      setUsuarioNombre(nombreUsr.toUpperCase());
+      setTipoUsuario(rolUsr);
+
       const empNum = Number(empActiva) > 0 ? Number(empActiva) : 1;
       setEmpresaId(String(empNum));
       if (sucActiva) setSucursalId(sucActiva);
@@ -748,20 +799,74 @@ export default function NotasComprasInventarioPage() {
     init();
   }, [cargarContextoEmpresa]);
 
-  const empresaActual = useMemo(
-    () => empresas.find((e) => String(e.id) === String(empresaId)) || null,
-    [empresas, empresaId]
-  );
+  const handleSeleccionEmpresa = async (val: string) => {
+    if (!val) return;
+    if (empresas.length > 0 && !empresas.some((e) => String(e.id) === String(val))) {
+      setMensaje({
+        tipo: "err",
+        texto: "No tiene permisos para la empresa seleccionada.",
+      });
+      return;
+    }
+    setMensaje(null);
+    setEmpresaId(val);
+    setSucursalId("");
+    setProveedorId("");
+    setFacturaRecibidaId("");
+    setLineas([]);
+    if (typeof window !== "undefined") {
+      const empObj = empresas.find((e) => String(e.id) === String(val));
+      localStorage.setItem("empresa_activa", val);
+      localStorage.setItem("empresa_id", val);
+      if (empObj) {
+        localStorage.setItem("empresa_activa_nombre", empObj.nombre);
+      }
+      document.cookie = `empresa_activa=${encodeURIComponent(
+        val
+      )}; path=/; max-age=86400; SameSite=Lax`;
+      localStorage.removeItem("sucursal_activa");
+      localStorage.removeItem("sucursal_activa_nombre");
+      document.cookie = "sucursal_activa=; path=/; max-age=0; SameSite=Lax";
+      document.cookie = "sucursal_activa_nombre=; path=/; max-age=0; SameSite=Lax";
+    }
+    await cargarContextoEmpresa(Number(val));
+  };
 
-  const empresaNombre = empresaActual
-    ? empresaActual.nombre.toUpperCase()
-    : "EMPRESA";
-
-  const sucursalNombre = useMemo(() => {
-    if (!sucursalId) return "SUCURSAL PRINCIPAL";
-    const found = sucursales.find((s) => String(s.id) === String(sucursalId));
-    return found ? found.nombre.toUpperCase() : "SUCURSAL";
-  }, [sucursales, sucursalId]);
+  const handleSeleccionSucursal = (val: string) => {
+    if (
+      val &&
+      !sucursales.some(
+        (s) =>
+          String(s.id) === String(val) &&
+          (!empresaId || String(s.empresa_id) === String(empresaId))
+      )
+    ) {
+      setMensaje({
+        tipo: "err",
+        texto: "La sucursal seleccionada no pertenece a la empresa.",
+      });
+      return;
+    }
+    setMensaje(null);
+    setSucursalId(val);
+    if (typeof window !== "undefined") {
+      if (val) {
+        const sucObj = sucursales.find((s) => String(s.id) === String(val));
+        localStorage.setItem("sucursal_activa", val);
+        if (sucObj) {
+          localStorage.setItem("sucursal_activa_nombre", sucObj.nombre);
+        }
+        document.cookie = `sucursal_activa=${encodeURIComponent(
+          val
+        )}; path=/; max-age=86400; SameSite=Lax`;
+      } else {
+        localStorage.removeItem("sucursal_activa");
+        localStorage.removeItem("sucursal_activa_nombre");
+        document.cookie = "sucursal_activa=; path=/; max-age=0; SameSite=Lax";
+        document.cookie = "sucursal_activa_nombre=; path=/; max-age=0; SameSite=Lax";
+      }
+    }
+  };
 
   const sucursalesFiltradas = useMemo(
     () =>
@@ -906,7 +1011,9 @@ export default function NotasComprasInventarioPage() {
     setSubtotalInput(String(parsed.subtotal || 0));
     setImpuestosInput(String(parsed.impuestos || 0));
     setMontoTotalInput(
-      String(parsed.montoTotal || (parsed.subtotal || 0) + (parsed.impuestos || 0))
+      String(
+        parsed.montoTotal || (parsed.subtotal || 0) + (parsed.impuestos || 0)
+      )
     );
     if (parsed.motivo) setMotivo(parsed.motivo);
 
@@ -965,7 +1072,14 @@ export default function NotasComprasInventarioPage() {
       impuestos: iva,
       total: totInput > 0 ? totInput : Number((sub + iva).toFixed(2)),
     };
-  }, [afectaInventario, lineas, totalesItems, subtotalInput, impuestosInput, montoTotalInput]);
+  }, [
+    afectaInventario,
+    lineas,
+    totalesItems,
+    subtotalInput,
+    impuestosInput,
+    montoTotalInput,
+  ]);
 
   const handleRegistrarNota = async () => {
     if (!mounted || guardando) return;
@@ -1000,8 +1114,13 @@ export default function NotasComprasInventarioPage() {
     setGuardando(true);
     try {
       const itemsLimpios: ItemNotaInventario[] = lineas.map(
-        ({ key: _k, codigo_articulo: _c, nombre_articulo: _n, porcentaje_iva: _p, ...rest }) =>
-          rest
+        ({
+          key: _k,
+          codigo_articulo: _c,
+          nombre_articulo: _n,
+          porcentaje_iva: _p,
+          ...rest
+        }) => rest
       );
 
       const payload: RegistrarNotaRecibidaPayload = {
@@ -1053,6 +1172,9 @@ export default function NotasComprasInventarioPage() {
   const bloqueaGuardar =
     !mounted || guardando || !facturaRecibidaId || !numeroNota.trim();
 
+  const empresaBloqueada = mounted && empresas.length <= 1;
+  const sucursalBloqueada = mounted && !empresaId;
+
   return (
     <div className="max-w-7xl mx-auto px-4 py-4 space-y-4 text-xs">
       {/* ENCABEZADO */}
@@ -1080,25 +1202,90 @@ export default function NotasComprasInventarioPage() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 font-bold shrink-0">
-          <span className="inline-flex items-center gap-1.5 text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 px-3 py-1 rounded-xl border border-indigo-200 dark:border-indigo-800">
-            <Building2 className="w-3.5 h-3.5 shrink-0" />
-            {empresaNombre}
-          </span>
-          <span className="inline-flex items-center gap-1.5 text-zinc-700 dark:text-zinc-200 bg-zinc-50 dark:bg-zinc-800 px-3 py-1 rounded-xl border border-zinc-200 dark:border-zinc-700">
-            <MapPin className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-            {sucursalNombre}
-          </span>
-          <span
-            className={`inline-flex items-center gap-1 px-3 py-1 rounded-xl border text-[11px] ${
-              afectaInventario
-                ? "bg-emerald-50 text-emerald-800 border-emerald-200"
-                : "bg-amber-50 text-amber-800 border-amber-200"
-            }`}
-          >
-            <Layers className="w-3.5 h-3.5 shrink-0" />
-            {afectaInventario ? "Afecta Inventario" : "Solo Contable"}
-          </span>
+        <div className="flex flex-wrap xl:flex-nowrap items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs">
+            <div className="flex items-center gap-1.5">
+              <Building2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <select
+                aria-label="Empresa activa"
+                aria-disabled={empresaBloqueada}
+                value={empresaId}
+                onChange={(e) => {
+                  if (empresaBloqueada) return;
+                  handleSeleccionEmpresa(e.target.value);
+                }}
+                className={`bg-transparent font-bold text-indigo-600 dark:text-indigo-400 focus:outline-none max-w-[180px] truncate ${
+                  empresaBloqueada
+                    ? "pointer-events-none opacity-80"
+                    : "cursor-pointer"
+                }`}
+              >
+                {empresas.length === 0 ? (
+                  <option value="" className="dark:bg-zinc-900">
+                    Sin empresas
+                  </option>
+                ) : (
+                  empresas.map((emp) => (
+                    <option
+                      key={emp.id}
+                      value={emp.id}
+                      className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                    >
+                      {emp.nombre}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+
+            <span className="text-zinc-300 dark:text-zinc-600">|</span>
+
+            <div className="flex items-center gap-1.5">
+              <MapPin className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+              <select
+                aria-label="Sucursal activa"
+                aria-disabled={sucursalBloqueada}
+                value={sucursalId}
+                onChange={(e) => {
+                  if (sucursalBloqueada) return;
+                  handleSeleccionSucursal(e.target.value);
+                }}
+                className={`bg-transparent font-medium text-zinc-600 dark:text-zinc-300 focus:outline-none max-w-[180px] truncate ${
+                  sucursalBloqueada
+                    ? "pointer-events-none opacity-60"
+                    : "cursor-pointer"
+                }`}
+              >
+                <option
+                  value=""
+                  className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                >
+                  Todas las sucursales
+                </option>
+                {sucursalesFiltradas.map((suc) => (
+                  <option
+                    key={suc.id}
+                    value={suc.id}
+                    className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                  >
+                    {suc.nombre}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs whitespace-nowrap">
+            <UserCheck className="w-4 h-4 text-blue-600 shrink-0" />
+            <div className="leading-tight">
+              <p className="font-bold text-zinc-800 dark:text-zinc-200">
+                {usuarioNombre}
+              </p>
+              <span className="text-[10px] font-bold uppercase text-blue-600 dark:text-blue-400">
+                {tipoUsuario}
+              </span>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -1122,10 +1309,11 @@ export default function NotasComprasInventarioPage() {
       {/* FORMULARIO DE NOTA RECIBIDA */}
       <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-4 rounded-2xl shadow-sm space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-zinc-100 dark:border-zinc-800">
-          <div className="flex items-center gap-3">
-            <span className="font-bold text-zinc-800 dark:text-zinc-200">
-              Registrar Nota Crédito / Débito de Proveedor
-            </span>
+          <span className="font-bold text-zinc-800 dark:text-zinc-200">
+            Registrar Nota Crédito / Débito de Proveedor
+          </span>
+
+          <div className="flex flex-wrap items-center gap-2">
             <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/60 font-semibold cursor-pointer">
               <input
                 type="checkbox"
@@ -1135,69 +1323,34 @@ export default function NotasComprasInventarioPage() {
               />
               <span>Afecta inventario</span>
             </label>
-          </div>
 
-          <label className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-bold cursor-pointer">
-            <Upload className="w-3.5 h-3.5" />
-            <span>{nombreArchivoXml || "Cargar XML Nota"}</span>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".xml,text/xml,application/xml"
-              onChange={handleArchivoXml}
-              className="hidden"
-            />
-          </label>
+            <span
+              className={`inline-flex items-center gap-1 px-3 py-1 rounded-xl border text-[11px] font-bold whitespace-nowrap ${
+                afectaInventario
+                  ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                  : "bg-amber-50 text-amber-800 border-amber-200"
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5 shrink-0" />
+              {afectaInventario ? "Afecta Inventario" : "Solo Contable"}
+            </span>
+
+            <label className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-bold cursor-pointer">
+              <Upload className="w-3.5 h-3.5" />
+              <span>{nombreArchivoXml || "Cargar XML Nota"}</span>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".xml,text/xml,application/xml"
+                onChange={handleArchivoXml}
+                className="hidden"
+              />
+            </label>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-          <div className="md:col-span-3">
-            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
-              Empresa *
-            </label>
-            <select
-              value={empresaId}
-              onChange={(e) => {
-                const val = e.target.value;
-                setEmpresaId(val);
-                setSucursalId("");
-                setProveedorId("");
-                setFacturaRecibidaId("");
-                setLineas([]);
-                if (val) cargarContextoEmpresa(Number(val));
-              }}
-              className="w-full px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-bold cursor-pointer"
-            >
-              {empresas.map((emp) => (
-                <option
-                  key={emp.id}
-                  value={emp.id}
-                  className="dark:bg-zinc-900"
-                >
-                  {emp.nombre}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="md:col-span-2">
-            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
-              Sucursal
-            </label>
-            <select
-              value={sucursalId}
-              onChange={(e) => setSucursalId(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-semibold cursor-pointer"
-            >
-              {sucursalesFiltradas.map((s) => (
-                <option key={s.id} value={s.id} className="dark:bg-zinc-900">
-                  {s.nombre}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="md:col-span-3">
+          <div className="md:col-span-5">
             <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
               Clase Documento Contable
             </label>
@@ -1214,7 +1367,7 @@ export default function NotasComprasInventarioPage() {
             </select>
           </div>
 
-          <div className="md:col-span-4">
+          <div className="md:col-span-7">
             <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
               Proveedor (Tercero)
             </label>
@@ -1255,7 +1408,8 @@ export default function NotasComprasInventarioPage() {
               </option>
               {facturasFiltradas.map((f) => (
                 <option key={f.id} value={f.id} className="dark:bg-zinc-900">
-                  {f.numero_factura} — {unirNitYRazon(f.tercero_nit, f.tercero_nombre)} (Saldo:{" "}
+                  {f.numero_factura} —{" "}
+                  {unirNitYRazon(f.tercero_nit, f.tercero_nombre)} (Saldo:{" "}
                   {formatoMoneda(f.saldo_pendiente)})
                 </option>
               ))}
@@ -1269,9 +1423,7 @@ export default function NotasComprasInventarioPage() {
             <select
               value={tipoNota}
               onChange={(e) =>
-                setTipoNota(
-                  e.target.value === "DEBITO" ? "DEBITO" : "CREDITO"
-                )
+                setTipoNota(e.target.value === "DEBITO" ? "DEBITO" : "CREDITO")
               }
               className="w-full px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-bold cursor-pointer"
             >
@@ -1330,7 +1482,11 @@ export default function NotasComprasInventarioPage() {
             <input
               type="number"
               step="any"
-              value={afectaInventario && lineas.length > 0 ? totalesItems.subtotal : subtotalInput}
+              value={
+                afectaInventario && lineas.length > 0
+                  ? totalesItems.subtotal
+                  : subtotalInput
+              }
               disabled={afectaInventario && lineas.length > 0}
               onChange={(e) => setSubtotalInput(e.target.value)}
               className={`w-full px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-mono font-bold text-right ${SIN_FLECHAS_NUM}`}
@@ -1344,7 +1500,11 @@ export default function NotasComprasInventarioPage() {
             <input
               type="number"
               step="any"
-              value={afectaInventario && lineas.length > 0 ? totalesItems.impuestos : impuestosInput}
+              value={
+                afectaInventario && lineas.length > 0
+                  ? totalesItems.impuestos
+                  : impuestosInput
+              }
               disabled={afectaInventario && lineas.length > 0}
               onChange={(e) => setImpuestosInput(e.target.value)}
               className={`w-full px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-mono font-bold text-right ${SIN_FLECHAS_NUM}`}
@@ -1358,7 +1518,11 @@ export default function NotasComprasInventarioPage() {
             <input
               type="number"
               step="any"
-              value={afectaInventario && lineas.length > 0 ? totalesItems.total : montoTotalInput}
+              value={
+                afectaInventario && lineas.length > 0
+                  ? totalesItems.total
+                  : montoTotalInput
+              }
               disabled={afectaInventario && lineas.length > 0}
               onChange={(e) => setMontoTotalInput(e.target.value)}
               className={`w-full px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-mono font-bold text-right text-indigo-600 ${SIN_FLECHAS_NUM}`}

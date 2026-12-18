@@ -142,6 +142,21 @@ export default function CodificacionPage() {
     }
   }, []);
 
+  const limpiarFormulario = () => {
+    setEditId(null);
+    setConsecutivoEdicion(1);
+    setClaseId("");
+    setClaseCodigo("");
+    setNombreClase("");
+    setCodigoTipo("");
+    setNombreCodigo("");
+    setGrupoNombre("");
+    setTipoUsoSugerido("AMBOS");
+    setSeparador("-");
+    setLongitudConsecutivo(6);
+    setIncluirClaseEnCodigo(false);
+  };
+
   useEffect(() => {
     setIsMounted(true);
   }, []);
@@ -178,7 +193,11 @@ export default function CodificacionPage() {
 
         setUsuarioNombre(nombreUsr.toUpperCase());
         setTipoUsuario((perfil?.tipo_usuario || "OPERADOR").toUpperCase());
-        setEmpresas(empList);
+
+        const empresasOrdenadas = [...empList].sort((a, b) =>
+          a.nombre.localeCompare(b.nombre, "es", { sensitivity: "base" })
+        );
+        setEmpresas(empresasOrdenadas);
         setSucursales(sucList);
 
         const empCookie = getCookieValue("empresa_activa");
@@ -189,11 +208,11 @@ export default function CodificacionPage() {
             : null;
 
         const candidataEmp = empresaActivaBD || empCookie || empLocal;
-        let empInicial = empList[0] ? String(empList[0].id) : "";
+        let empInicial = empresasOrdenadas[0] ? String(empresasOrdenadas[0].id) : "";
 
         if (
           candidataEmp &&
-          empList.some((e) => String(e.id) === String(candidataEmp))
+          empresasOrdenadas.some((e) => String(e.id) === String(candidataEmp))
         ) {
           empInicial = String(candidataEmp);
         }
@@ -211,11 +230,19 @@ export default function CodificacionPage() {
 
         const sucsDeEmp = sucList.filter((s) => String(s.empresa_id) === empInicial);
         const sucValida = sucsDeEmp.find((s) => String(s.id) === String(candidataSuc));
-        const sucInicial = sucValida
-          ? String(sucValida.id)
-          : sucsDeEmp[0]
-            ? String(sucsDeEmp[0].id)
-            : "";
+        const sucInicial = sucValida ? String(sucValida.id) : "";
+
+        if (empInicial && typeof window !== "undefined") {
+          const empElegida = empresasOrdenadas.find((e) => String(e.id) === empInicial);
+          localStorage.setItem("empresa_activa", empInicial);
+          localStorage.setItem("empresa_id", empInicial);
+          if (empElegida) {
+            localStorage.setItem("empresa_activa_nombre", empElegida.nombre);
+          }
+          document.cookie = `empresa_activa=${encodeURIComponent(
+            empInicial
+          )}; path=/; max-age=86400; SameSite=Lax`;
+        }
 
         setEmpresaId(empInicial);
         setSucursalId(sucInicial);
@@ -265,6 +292,11 @@ export default function CodificacionPage() {
         document.cookie = `sucursal_activa=${encodeURIComponent(
           String(sucNum)
         )}; path=/; max-age=86400; SameSite=Lax`;
+      } else {
+        localStorage.removeItem("sucursal_activa");
+        localStorage.removeItem("sucursal_activa_nombre");
+        document.cookie = "sucursal_activa=; path=/; max-age=0; SameSite=Lax";
+        document.cookie = "sucursal_activa_nombre=; path=/; max-age=0; SameSite=Lax";
       }
       if (sucObj) {
         localStorage.setItem("sucursal_activa_nombre", sucObj.nombre);
@@ -289,15 +321,34 @@ export default function CodificacionPage() {
   };
 
   const handleCambioEmpresa = async (val: string) => {
+    if (!val) return;
+    if (empresas.length > 0 && !empresas.some((e) => String(e.id) === String(val))) {
+      setMensaje({ tipo: "err", texto: "No tiene permisos para la empresa seleccionada." });
+      return;
+    }
+    setMensaje(null);
     setEmpresaId(val);
-    const sucs = sucursales.filter((s) => String(s.empresa_id) === val);
-    const primeraSuc = sucs[0] ? String(sucs[0].id) : "";
-    setSucursalId(primeraSuc);
+    setSucursalId("");
     limpiarFormulario();
-    await aplicarContextoEnStorageYPerfil(val, primeraSuc);
+    await aplicarContextoEnStorageYPerfil(val, "");
   };
 
   const handleCambioSucursal = async (val: string) => {
+    if (
+      val &&
+      !sucursales.some(
+        (s) =>
+          String(s.id) === String(val) &&
+          (!empresaId || String(s.empresa_id) === String(empresaId))
+      )
+    ) {
+      setMensaje({
+        tipo: "err",
+        texto: "La sucursal seleccionada no pertenece a la empresa.",
+      });
+      return;
+    }
+    setMensaje(null);
     setSucursalId(val);
     await aplicarContextoEnStorageYPerfil(empresaId, val);
   };
@@ -316,21 +367,6 @@ export default function CodificacionPage() {
       setGrupoNombre("");
       setTipoUsoSugerido("AMBOS");
     }
-  };
-
-  const limpiarFormulario = () => {
-    setEditId(null);
-    setConsecutivoEdicion(1);
-    setClaseId("");
-    setClaseCodigo("");
-    setNombreClase("");
-    setCodigoTipo("");
-    setNombreCodigo("");
-    setGrupoNombre("");
-    setTipoUsoSugerido("AMBOS");
-    setSeparador("-");
-    setLongitudConsecutivo(6);
-    setIncluirClaseEnCodigo(false);
   };
 
   const handleEditar = (p: ParametroCodigoRegistro) => {
@@ -462,13 +498,6 @@ export default function CodificacionPage() {
     (s) => !empresaId || String(s.empresa_id) === empresaId
   );
 
-  const empresaActualNombre =
-    empresas.find((e) => String(e.id) === empresaId)?.nombre.toUpperCase() ||
-    "EMPRESA ACTIVA";
-  const sucursalActualNombre =
-    sucursales.find((s) => String(s.id) === sucursalId)?.nombre.toUpperCase() ||
-    "SUCURSAL ACTIVA";
-
   if (!isMounted || cargando) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-zinc-50 dark:bg-zinc-950 text-zinc-500 text-sm">
@@ -513,16 +542,62 @@ export default function CodificacionPage() {
         </div>
 
         <div className="flex flex-wrap xl:flex-nowrap items-center gap-2 shrink-0">
-          <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs whitespace-nowrap">
-            <span className="inline-flex items-center gap-1.5 font-bold text-indigo-600 dark:text-indigo-400">
-              <Building2 className="w-3.5 h-3.5 shrink-0" />
-              {empresaActualNombre}
-            </span>
+          <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs">
+            <div className="flex items-center gap-1.5">
+              <Building2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <select
+                aria-label="Empresa activa"
+                value={empresaId}
+                disabled={empresas.length <= 1}
+                onChange={(e) => handleCambioEmpresa(e.target.value)}
+                className="bg-transparent font-bold text-indigo-600 dark:text-indigo-400 focus:outline-none cursor-pointer disabled:cursor-default max-w-[180px] truncate"
+              >
+                {empresas.length === 0 ? (
+                  <option value="" className="dark:bg-zinc-900">
+                    Sin empresas
+                  </option>
+                ) : (
+                  empresas.map((emp) => (
+                    <option
+                      key={emp.id}
+                      value={emp.id}
+                      className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                    >
+                      {emp.nombre}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+
             <span className="text-zinc-300 dark:text-zinc-600">|</span>
-            <span className="inline-flex items-center gap-1.5 font-medium text-zinc-600 dark:text-zinc-300">
+
+            <div className="flex items-center gap-1.5">
               <MapPin className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-              {sucursalActualNombre}
-            </span>
+              <select
+                aria-label="Sucursal activa"
+                value={sucursalId}
+                disabled={!empresaId}
+                onChange={(e) => handleCambioSucursal(e.target.value)}
+                className="bg-transparent font-semibold text-zinc-700 dark:text-zinc-200 focus:outline-none cursor-pointer disabled:opacity-60 max-w-[180px] truncate"
+              >
+                <option
+                  value=""
+                  className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                >
+                  Todas / General
+                </option>
+                {sucursalesFiltradas.map((suc) => (
+                  <option
+                    key={suc.id}
+                    value={suc.id}
+                    className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                  >
+                    {suc.nombre}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs whitespace-nowrap">
@@ -537,17 +612,17 @@ export default function CodificacionPage() {
         </div>
       </div>
 
-      {/* FORMULARIO */}
+      {/* FORMULARIO EN UNA FILA */}
       <form
         onSubmit={handleSubmit}
-        className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-5 rounded-2xl shadow-sm space-y-4"
+        className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-4 rounded-2xl shadow-sm space-y-3"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
             <h2 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
               {editId ? `Editando Código #${editId}` : "Nuevo Código por Clase"}
             </h2>
-            <span className="text-xs font-mono font-bold px-3 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+            <span className="text-xs font-mono font-bold px-2.5 py-0.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
               Formato: {vistaPreviaCodigo}
             </span>
           </div>
@@ -589,60 +664,19 @@ export default function CodificacionPage() {
           </div>
         )}
 
-        {/* Fila 1: Empresa, Sucursal, Cód. Clase *, Clase / Agrupación */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-3">
-          <div className="lg:col-span-3">
-            <label className="block text-xs font-semibold text-zinc-500 mb-1">
-              Empresa *
-            </label>
-            <select
-              value={empresaId}
-              onChange={(e) => handleCambioEmpresa(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-transparent text-sm focus:outline-none focus:border-blue-600"
-            >
-              {empresas.map((emp) => (
-                <option key={emp.id} value={emp.id} className="dark:bg-zinc-900">
-                  {emp.nombre}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="lg:col-span-2">
-            <label className="block text-xs font-semibold text-zinc-500 mb-1">
-              Sucursal
-            </label>
-            <select
-              value={sucursalId}
-              onChange={(e) => handleCambioSucursal(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-transparent text-sm focus:outline-none focus:border-blue-600"
-            >
-              {sucursalesFiltradas.length !== 1 && (
-                <option value="" className="dark:bg-zinc-900">
-                  General
-                </option>
-              )}
-              {sucursalesFiltradas.map((suc) => (
-                <option key={suc.id} value={suc.id} className="dark:bg-zinc-900">
-                  {suc.nombre}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="lg:col-span-3">
-            <label className="block text-xs font-semibold text-zinc-500 mb-1">
+        <div className="flex flex-col xl:flex-row items-stretch xl:items-end gap-2.5">
+          <div className="xl:w-32 shrink-0">
+            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
               Cód. Clase *
             </label>
             <select
+              aria-label="Cód. Clase"
               value={claseId}
               onChange={(e) => handleSeleccionarClase(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-transparent text-sm font-mono focus:outline-none focus:border-blue-600"
+              className="w-full px-2.5 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-transparent text-xs font-mono focus:outline-none focus:border-blue-600"
             >
               <option value="" className="dark:bg-zinc-900">
-                {clasesDisponibles.length === 0
-                  ? "Sin clases creadas"
-                  : "Seleccione clase..."}
+                {clasesDisponibles.length === 0 ? "Sin clases" : "Clase..."}
               </option>
               {clasesDisponibles.map((c) => (
                 <option key={c.id} value={c.id} className="dark:bg-zinc-900">
@@ -652,57 +686,57 @@ export default function CodificacionPage() {
             </select>
           </div>
 
-          <div className="lg:col-span-4">
-            <label className="block text-xs font-semibold text-zinc-500 mb-1">
+          <div className="xl:w-40 min-w-0">
+            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
               Clase / Agrupación
             </label>
             <input
               type="text"
               readOnly
               value={nombreClase}
-              placeholder="Automático al elegir Cód. Clase"
-              className="w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-800/60 text-sm text-zinc-700 dark:text-zinc-300 focus:outline-none"
+              placeholder="Automático"
+              className="w-full px-2.5 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-800/60 text-xs text-zinc-700 dark:text-zinc-300 focus:outline-none"
             />
           </div>
-        </div>
 
-        {/* Fila 2: Cód. Tipo *, Nombre del Código *, Sep., Dígitos, Tipo de Uso y Botón */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
-          <div className="lg:col-span-2">
-            <label className="block text-xs font-semibold text-zinc-500 mb-1">
+          <div className="xl:w-24 shrink-0">
+            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
               Cód. Tipo *
             </label>
             <input
               type="text"
+              aria-label="Cód. Tipo"
               value={codigoTipo}
               onChange={(e) => setCodigoTipo(e.target.value.toUpperCase())}
-              placeholder="Ej: RES"
+              placeholder="RES"
               maxLength={12}
-              className="w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-transparent text-sm font-mono uppercase focus:outline-none focus:border-blue-600"
+              className="w-full px-2.5 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-transparent text-xs font-mono uppercase focus:outline-none focus:border-blue-600"
             />
           </div>
 
-          <div className="lg:col-span-4">
-            <label className="block text-xs font-semibold text-zinc-500 mb-1">
+          <div className="flex-1 min-w-0">
+            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
               Nombre del Código *
             </label>
             <input
               type="text"
+              aria-label="Nombre del Código"
               value={nombreCodigo}
               onChange={(e) => setNombreCodigo(e.target.value)}
               placeholder="Ej: Resma de Hojas"
-              className="w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-transparent text-sm focus:outline-none focus:border-blue-600"
+              className="w-full px-2.5 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-transparent text-xs focus:outline-none focus:border-blue-600"
             />
           </div>
 
-          <div className="lg:col-span-1">
-            <label className="block text-xs font-semibold text-zinc-500 mb-1">
+          <div className="xl:w-16 shrink-0">
+            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
               Sep.
             </label>
             <select
+              aria-label="Separador"
               value={separador}
               onChange={(e) => setSeparador(e.target.value)}
-              className="w-full px-2 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-transparent text-sm font-mono focus:outline-none focus:border-blue-600"
+              className="w-full px-2 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-transparent text-xs font-mono focus:outline-none focus:border-blue-600"
             >
               <option value="-" className="dark:bg-zinc-900">
                 -
@@ -719,28 +753,30 @@ export default function CodificacionPage() {
             </select>
           </div>
 
-          <div className="lg:col-span-1">
-            <label className="block text-xs font-semibold text-zinc-500 mb-1">
+          <div className="xl:w-16 shrink-0">
+            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
               Dígitos
             </label>
             <input
               type="number"
+              aria-label="Dígitos"
               min={1}
               max={10}
               value={longitudConsecutivo}
               onChange={(e) => setLongitudConsecutivo(Number(e.target.value || 6))}
-              className="w-full px-2 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-transparent text-sm font-mono focus:outline-none focus:border-blue-600"
+              className="w-full px-2 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-transparent text-xs font-mono focus:outline-none focus:border-blue-600"
             />
           </div>
 
-          <div className="lg:col-span-2">
-            <label className="block text-xs font-semibold text-zinc-500 mb-1">
+          <div className="xl:w-28 shrink-0">
+            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
               Tipo de Uso
             </label>
             <select
+              aria-label="Tipo de Uso"
               value={tipoUsoSugerido}
               onChange={(e) => setTipoUsoSugerido(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-transparent text-sm focus:outline-none focus:border-blue-600"
+              className="w-full px-2.5 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-transparent text-xs focus:outline-none focus:border-blue-600"
             >
               <option value="AMBOS" className="dark:bg-zinc-900">
                 Ambos
@@ -754,11 +790,11 @@ export default function CodificacionPage() {
             </select>
           </div>
 
-          <div className="lg:col-span-2 flex justify-end">
+          <div className="shrink-0">
             <button
               type="submit"
-              disabled={guardando}
-              className="w-full inline-flex items-center justify-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-xl text-xs font-semibold transition shadow-sm disabled:opacity-50 cursor-pointer"
+              disabled={guardando || !empresaId}
+              className="w-full xl:w-auto inline-flex items-center justify-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-2 rounded-xl text-xs font-semibold transition shadow-sm disabled:opacity-50 cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-4 h-4" />
               {guardando ? "Guardando..." : editId ? "Actualizar" : "Registrar"}

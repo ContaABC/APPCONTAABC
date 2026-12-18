@@ -10,6 +10,7 @@ import {
   ArrowLeft,
   Building2,
   MapPin,
+  UserCheck,
   Receipt,
   Plus,
   Trash2,
@@ -100,6 +101,12 @@ function getCookieValue(name: string): string | null {
   return match ? decodeURIComponent(match.split("=")[1]) : null;
 }
 
+function limpiarNombreSinCorreo(valor?: string | null): string {
+  const txt = String(valor || "").trim();
+  if (!txt || txt.includes("@")) return "";
+  return txt;
+}
+
 function formatoMoneda(val: number): string {
   return new Intl.NumberFormat("es-CO", {
     style: "currency",
@@ -119,7 +126,6 @@ function nitsCoinciden(nitA?: string, nitB?: string): boolean {
   const b = normalizarNit(nitB);
   if (!a || !b) return false;
   if (a === b) return true;
-  // Comparar base sin dígito de verificación cuando uno trae DV y el otro no
   if (a.length >= 7 && b.length >= 7) {
     if (a.startsWith(b) || b.startsWith(a)) return true;
     const baseA = a.length > 8 ? a.slice(0, -1) : a;
@@ -400,6 +406,9 @@ export default function FacturasComprasPage() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [mounted, setMounted] = useState<boolean>(false);
+  const [usuarioNombre, setUsuarioNombre] = useState<string>("USUARIO ACTIVO");
+  const [tipoUsuario, setTipoUsuario] = useState<string>("OPERADOR");
+
   const [empresaId, setEmpresaId] = useState<string>("");
   const [sucursalId, setSucursalId] = useState<string>("");
   const [claseDocumentoId, setClaseDocumentoId] = useState<string>("");
@@ -538,17 +547,21 @@ export default function FacturasComprasPage() {
               .limit(50),
           ]);
 
-        const emps: EmpresaOption[] = (empRes.data || []).map((e: any) => ({
-          id: Number(e.id),
-          nombre:
-            String(e.razon_social || "").trim() ||
-            String(e.nombre_comercial || "").trim() ||
-            String(e.nombre || "").trim() ||
-            `Empresa #${e.id}`,
-          nit: String(
-            e.nit_identificacion || e.nit || e.numero_identificacion || ""
-          ).trim(),
-        }));
+        const emps: EmpresaOption[] = (empRes.data || [])
+          .map((e: any) => ({
+            id: Number(e.id),
+            nombre:
+              String(e.razon_social || "").trim() ||
+              String(e.nombre_comercial || "").trim() ||
+              String(e.nombre || "").trim() ||
+              `Empresa #${e.id}`,
+            nit: String(
+              e.nit_identificacion || e.nit || e.numero_identificacion || ""
+            ).trim(),
+          }))
+          .sort((a, b) =>
+            a.nombre.localeCompare(b.nombre, "es", { sensitivity: "base" })
+          );
         setEmpresas(emps);
 
         const sucs: SucursalOption[] = (sucRes.data || []).map((s: any) => ({
@@ -560,13 +573,9 @@ export default function FacturasComprasPage() {
         }));
         setSucursales(sucs);
         const sucsEmp = sucs.filter((s) => s.empresa_id === empNum);
-        if (sucsEmp.length > 0) {
-          setSucursalId((prev) =>
-            sucsEmp.some((s) => String(s.id) === prev)
-              ? prev
-              : String(sucsEmp[0].id)
-          );
-        }
+        setSucursalId((prev) =>
+          prev && sucsEmp.some((s) => String(s.id) === prev) ? prev : ""
+        );
 
         const clases: ClaseDocOption[] = (clasesRes.data || []).map(
           (cd: any) => ({
@@ -679,10 +688,47 @@ export default function FacturasComprasPage() {
         "";
 
       let uid: string | null = null;
+      let nombreUsr = "USUARIO ACTIVO";
+      let rolUsr = "OPERADOR";
+
       try {
         const { data: authData } = await client.auth.getUser();
         uid = authData?.user?.id || null;
+
+        if (authData?.user) {
+          nombreUsr =
+            limpiarNombreSinCorreo(authData.user.user_metadata?.full_name) ||
+            limpiarNombreSinCorreo(authData.user.user_metadata?.name) ||
+            limpiarNombreSinCorreo(
+              [
+                authData.user.user_metadata?.nombres,
+                authData.user.user_metadata?.apellidos,
+              ]
+                .filter(Boolean)
+                .join(" ")
+            ) ||
+            limpiarNombreSinCorreo(authData.user.user_metadata?.nombre) ||
+            "USUARIO ACTIVO";
+        }
+
         if (uid) {
+          const { data: perfil } = await client
+            .from("usuarios")
+            .select("nombres, apellidos, nombre, tipo_usuario")
+            .eq("id", uid)
+            .maybeSingle();
+
+          if (perfil) {
+            const fullPerfil =
+              limpiarNombreSinCorreo(
+                [perfil.nombres, perfil.apellidos].filter(Boolean).join(" ")
+              ) || limpiarNombreSinCorreo((perfil as any).nombre);
+            if (fullPerfil) nombreUsr = fullPerfil;
+            if (perfil.tipo_usuario) {
+              rolUsr = String(perfil.tipo_usuario).trim().toUpperCase();
+            }
+          }
+
           const { data: perms } = await client
             .from("usuario_permisos_tx")
             .select("empresa_id, es_activa")
@@ -694,6 +740,9 @@ export default function FacturasComprasPage() {
         // Fallback
       }
 
+      setUsuarioNombre(nombreUsr.toUpperCase());
+      setTipoUsuario(rolUsr);
+
       const empNum = Number(empActiva) > 0 ? Number(empActiva) : 1;
       setEmpresaId(String(empNum));
       if (sucActiva) setSucursalId(sucActiva);
@@ -702,20 +751,78 @@ export default function FacturasComprasPage() {
     init();
   }, [cargarContextoEmpresa]);
 
+  const handleSeleccionEmpresa = async (val: string) => {
+    if (!val) return;
+    if (empresas.length > 0 && !empresas.some((e) => String(e.id) === String(val))) {
+      setMensaje({
+        tipo: "err",
+        texto: "No tiene permisos para la empresa seleccionada.",
+      });
+      return;
+    }
+    setMensaje(null);
+    setEmpresaId(val);
+    setSucursalId("");
+    setOrdenCompraId("");
+    setLineas([]);
+    if (typeof window !== "undefined") {
+      const empObj = empresas.find((e) => String(e.id) === String(val));
+      localStorage.setItem("empresa_activa", val);
+      localStorage.setItem("empresa_id", val);
+      if (empObj) {
+        localStorage.setItem("empresa_activa_nombre", empObj.nombre);
+      }
+      document.cookie = `empresa_activa=${encodeURIComponent(
+        val
+      )}; path=/; max-age=86400; SameSite=Lax`;
+      localStorage.removeItem("sucursal_activa");
+      localStorage.removeItem("sucursal_activa_nombre");
+      document.cookie = "sucursal_activa=; path=/; max-age=0; SameSite=Lax";
+      document.cookie = "sucursal_activa_nombre=; path=/; max-age=0; SameSite=Lax";
+    }
+    await cargarContextoEmpresa(Number(val));
+  };
+
+  const handleSeleccionSucursal = (val: string) => {
+    if (
+      val &&
+      !sucursales.some(
+        (s) =>
+          String(s.id) === String(val) &&
+          (!empresaId || String(s.empresa_id) === String(empresaId))
+      )
+    ) {
+      setMensaje({
+        tipo: "err",
+        texto: "La sucursal seleccionada no pertenece a la empresa.",
+      });
+      return;
+    }
+    setMensaje(null);
+    setSucursalId(val);
+    if (typeof window !== "undefined") {
+      if (val) {
+        const sucObj = sucursales.find((s) => String(s.id) === String(val));
+        localStorage.setItem("sucursal_activa", val);
+        if (sucObj) {
+          localStorage.setItem("sucursal_activa_nombre", sucObj.nombre);
+        }
+        document.cookie = `sucursal_activa=${encodeURIComponent(
+          val
+        )}; path=/; max-age=86400; SameSite=Lax`;
+      } else {
+        localStorage.removeItem("sucursal_activa");
+        localStorage.removeItem("sucursal_activa_nombre");
+        document.cookie = "sucursal_activa=; path=/; max-age=0; SameSite=Lax";
+        document.cookie = "sucursal_activa_nombre=; path=/; max-age=0; SameSite=Lax";
+      }
+    }
+  };
+
   const empresaActual = useMemo(
     () => empresas.find((e) => String(e.id) === String(empresaId)) || null,
     [empresas, empresaId]
   );
-
-  const empresaNombre = empresaActual
-    ? empresaActual.nombre.toUpperCase()
-    : "EMPRESA";
-
-  const sucursalNombre = useMemo(() => {
-    if (!sucursalId) return "SUCURSAL PRINCIPAL";
-    const found = sucursales.find((s) => String(s.id) === String(sucursalId));
-    return found ? found.nombre.toUpperCase() : "SUCURSAL";
-  }, [sucursales, sucursalId]);
 
   const sucursalesFiltradas = useMemo(
     () =>
@@ -988,10 +1095,10 @@ export default function FacturasComprasPage() {
       xmlParseado?.emisor_nombre || proveedorActual?.nombre || "";
     const nitReceptor = xmlParseado?.receptor_nit || empresaActual?.nit || "";
 
-    if (!empresaId || !sucursalId || !claseDocumentoId) {
+    if (!empresaId || !claseDocumentoId) {
       setMensaje({
         tipo: "err",
-        texto: "Seleccione empresa, sucursal y clase de documento.",
+        texto: "Seleccione empresa y clase de documento.",
       });
       return;
     }
@@ -1089,6 +1196,9 @@ export default function FacturasComprasPage() {
       !xmlParseado &&
       !numeroFactura.trim());
 
+  const empresaBloqueada = mounted && empresas.length <= 1;
+  const sucursalBloqueada = mounted && !empresaId;
+
   return (
     <div className="max-w-7xl mx-auto px-4 py-4 space-y-4 text-xs">
       {/* ENCABEZADO */}
@@ -1116,27 +1226,90 @@ export default function FacturasComprasPage() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 font-bold shrink-0">
-          <span className="inline-flex items-center gap-1.5 text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 px-3 py-1 rounded-xl border border-indigo-200 dark:border-indigo-800">
-            <Building2 className="w-3.5 h-3.5 shrink-0" />
-            {empresaNombre}
-          </span>
-          <span className="inline-flex items-center gap-1.5 text-zinc-700 dark:text-zinc-200 bg-zinc-50 dark:bg-zinc-800 px-3 py-1 rounded-xl border border-zinc-200 dark:border-zinc-700">
-            <MapPin className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-            {sucursalNombre}
-          </span>
-          <span
-            className={`inline-flex items-center gap-1 px-3 py-1 rounded-xl border text-[11px] ${
-              tieneOcAsociada
-                ? "bg-amber-50 text-amber-800 border-amber-200"
-                : "bg-emerald-50 text-emerald-800 border-emerald-200"
-            }`}
-          >
-            <Layers className="w-3.5 h-3.5 shrink-0" />
-            {tieneOcAsociada
-              ? "Solo Contable (Con OC)"
-              : "Actualiza Inventario"}
-          </span>
+        <div className="flex flex-wrap xl:flex-nowrap items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs">
+            <div className="flex items-center gap-1.5">
+              <Building2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <select
+                aria-label="Empresa activa"
+                aria-disabled={empresaBloqueada}
+                value={empresaId}
+                onChange={(e) => {
+                  if (empresaBloqueada) return;
+                  handleSeleccionEmpresa(e.target.value);
+                }}
+                className={`bg-transparent font-bold text-indigo-600 dark:text-indigo-400 focus:outline-none max-w-[180px] truncate ${
+                  empresaBloqueada
+                    ? "pointer-events-none opacity-80"
+                    : "cursor-pointer"
+                }`}
+              >
+                {empresas.length === 0 ? (
+                  <option value="" className="dark:bg-zinc-900">
+                    Sin empresas
+                  </option>
+                ) : (
+                  empresas.map((emp) => (
+                    <option
+                      key={emp.id}
+                      value={emp.id}
+                      className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                    >
+                      {emp.nombre}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+
+            <span className="text-zinc-300 dark:text-zinc-600">|</span>
+
+            <div className="flex items-center gap-1.5">
+              <MapPin className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+              <select
+                aria-label="Sucursal activa"
+                aria-disabled={sucursalBloqueada}
+                value={sucursalId}
+                onChange={(e) => {
+                  if (sucursalBloqueada) return;
+                  handleSeleccionSucursal(e.target.value);
+                }}
+                className={`bg-transparent font-medium text-zinc-600 dark:text-zinc-300 focus:outline-none max-w-[180px] truncate ${
+                  sucursalBloqueada
+                    ? "pointer-events-none opacity-60"
+                    : "cursor-pointer"
+                }`}
+              >
+                <option
+                  value=""
+                  className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                >
+                  Todas las sucursales
+                </option>
+                {sucursalesFiltradas.map((suc) => (
+                  <option
+                    key={suc.id}
+                    value={suc.id}
+                    className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                  >
+                    {suc.nombre}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs whitespace-nowrap">
+            <UserCheck className="w-4 h-4 text-blue-600 shrink-0" />
+            <div className="leading-tight">
+              <p className="font-bold text-zinc-800 dark:text-zinc-200">
+                {usuarioNombre}
+              </p>
+              <span className="text-[10px] font-bold uppercase text-blue-600 dark:text-blue-400">
+                {tipoUsuario}
+              </span>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -1163,67 +1336,38 @@ export default function FacturasComprasPage() {
           <div className="font-bold text-zinc-800 dark:text-zinc-200">
             Registrar Factura de Compra
           </div>
-          <label className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-bold cursor-pointer">
-            <Upload className="w-3.5 h-3.5" />
-            <span>{nombreArchivoXml || "Cargar XML (1 o Lote)"}</span>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".xml,text/xml,application/xml"
-              multiple
-              onChange={handleArchivoXml}
-              className="hidden"
-            />
-          </label>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-xl border text-[11px] font-bold whitespace-nowrap ${
+                tieneOcAsociada
+                  ? "bg-amber-50 text-amber-800 border-amber-200"
+                  : "bg-emerald-50 text-emerald-800 border-emerald-200"
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5 shrink-0" />
+              {tieneOcAsociada
+                ? "Solo Contable (Con OC)"
+                : "Actualiza Inventario"}
+            </span>
+
+            <label className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-bold cursor-pointer">
+              <Upload className="w-3.5 h-3.5" />
+              <span>{nombreArchivoXml || "Cargar XML (1 o Lote)"}</span>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".xml,text/xml,application/xml"
+                multiple
+                onChange={handleArchivoXml}
+                className="hidden"
+              />
+            </label>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-          <div className="md:col-span-3">
-            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
-              Empresa *
-            </label>
-            <select
-              value={empresaId}
-              onChange={(e) => {
-                const val = e.target.value;
-                setEmpresaId(val);
-                setSucursalId("");
-                setOrdenCompraId("");
-                setLineas([]);
-                if (val) cargarContextoEmpresa(Number(val));
-              }}
-              className="w-full px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-bold cursor-pointer"
-            >
-              {empresas.map((emp) => (
-                <option
-                  key={emp.id}
-                  value={emp.id}
-                  className="dark:bg-zinc-900"
-                >
-                  {emp.nombre}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="md:col-span-2">
-            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
-              Sucursal *
-            </label>
-            <select
-              value={sucursalId}
-              onChange={(e) => setSucursalId(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-semibold cursor-pointer"
-            >
-              {sucursalesFiltradas.map((s) => (
-                <option key={s.id} value={s.id} className="dark:bg-zinc-900">
-                  {s.nombre}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="md:col-span-3">
+          <div className="md:col-span-6">
             <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
               Clase de Documento *
             </label>
@@ -1240,7 +1384,7 @@ export default function FacturasComprasPage() {
             </select>
           </div>
 
-          <div className="md:col-span-4">
+          <div className="md:col-span-6">
             <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
               {proveedorActual
                 ? "OC del Proveedor Seleccionado (opcional)"
@@ -1648,4 +1792,4 @@ export default function FacturasComprasPage() {
       </div>
     </div>
   );
-}   
+}

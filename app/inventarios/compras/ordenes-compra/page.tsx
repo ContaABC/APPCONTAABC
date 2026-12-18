@@ -166,7 +166,7 @@ export default function OrdenesCompraDirectasPage() {
 
   const [mounted, setMounted] = useState<boolean>(false);
   const [usuarioId, setUsuarioId] = useState<string | null>(null);
-  const [empresaId, setEmpresaId] = useState<string>("");
+  const [empresaId, setEmpresaId] = useState<string>("1");
   const [sucursalId, setSucursalId] = useState<string>("");
   const [empresas, setEmpresas] = useState<EmpresaOption[]>([]);
   const [sucursales, setSucursales] = useState<SucursalOption[]>([]);
@@ -261,7 +261,18 @@ export default function OrdenesCompraDirectasPage() {
         if (!res.ok) return;
 
         const asignadas = await cargarEmpresasAsignadas(uid ?? usuarioId);
-        setEmpresas(asignadas.length > 0 ? asignadas : res.empresas);
+        const listaEmpresas = (asignadas.length > 0 ? asignadas : res.empresas).sort(
+          (a, b) => a.nombre.localeCompare(b.nombre, "es", { sensitivity: "base" })
+        );
+        setEmpresas(listaEmpresas);
+
+        if (listaEmpresas.length > 0) {
+          setEmpresaId((prev) =>
+            listaEmpresas.some((e) => String(e.id) === String(prev))
+              ? String(prev)
+              : String(listaEmpresas[0].id)
+          );
+        }
 
         setSucursales(res.sucursales);
         setProveedores(res.proveedores);
@@ -299,6 +310,7 @@ export default function OrdenesCompraDirectasPage() {
   );
 
   useEffect(() => {
+    if (!mounted) return;
     async function init() {
       const client = getBrowserSupabase();
       let empActiva =
@@ -339,18 +351,90 @@ export default function OrdenesCompraDirectasPage() {
     }
 
     init();
-  }, [cargarTodo]);
+  }, [mounted, cargarTodo]);
+
+  const handleCambioEmpresaEncabezado = (val: string) => {
+    if (!val) return;
+    if (empresas.length > 0 && !empresas.some((e) => String(e.id) === String(val))) {
+      setMensaje({ tipo: "err", texto: "No tiene permisos para la empresa seleccionada." });
+      return;
+    }
+    setMensaje(null);
+    setEmpresaId(val);
+    setSucursalId("");
+    setLineas([]);
+    setBusquedaArticulo("");
+
+    if (typeof window !== "undefined") {
+      const empObj = empresas.find((e) => String(e.id) === String(val));
+      localStorage.setItem("empresa_activa", val);
+      localStorage.setItem("empresa_id", val);
+      localStorage.removeItem("sucursal_activa");
+      localStorage.removeItem("sucursal_activa_nombre");
+      if (empObj) {
+        localStorage.setItem("empresa_activa_nombre", empObj.nombre);
+        document.cookie = `empresa_activa_nombre=${encodeURIComponent(
+          empObj.nombre
+        )}; path=/; max-age=86400; SameSite=Lax`;
+      }
+      document.cookie = `empresa_activa=${encodeURIComponent(
+        val
+      )}; path=/; max-age=86400; SameSite=Lax`;
+      document.cookie = "sucursal_activa=; path=/; max-age=0; SameSite=Lax";
+      document.cookie = "sucursal_activa_nombre=; path=/; max-age=0; SameSite=Lax";
+    }
+
+    cargarTodo(Number(val), usuarioId, null);
+  };
+
+  const handleCambioSucursalEncabezado = (val: string) => {
+    if (
+      val &&
+      !sucursales.some(
+        (s) =>
+          String(s.id) === String(val) &&
+          (!empresaId || String(s.empresa_id) === String(empresaId))
+      )
+    ) {
+      setMensaje({
+        tipo: "err",
+        texto: "La sucursal seleccionada no pertenece a la empresa.",
+      });
+      return;
+    }
+    setMensaje(null);
+    setSucursalId(val);
+
+    if (typeof window !== "undefined") {
+      if (val) {
+        const sucObj = sucursales.find((s) => String(s.id) === String(val));
+        localStorage.setItem("sucursal_activa", val);
+        document.cookie = `sucursal_activa=${encodeURIComponent(
+          val
+        )}; path=/; max-age=86400; SameSite=Lax`;
+        if (sucObj) {
+          localStorage.setItem("sucursal_activa_nombre", sucObj.nombre);
+          document.cookie = `sucursal_activa_nombre=${encodeURIComponent(
+            sucObj.nombre
+          )}; path=/; max-age=86400; SameSite=Lax`;
+        }
+      } else {
+        localStorage.removeItem("sucursal_activa");
+        localStorage.removeItem("sucursal_activa_nombre");
+        document.cookie = "sucursal_activa=; path=/; max-age=0; SameSite=Lax";
+        document.cookie = "sucursal_activa_nombre=; path=/; max-age=0; SameSite=Lax";
+      }
+    }
+
+    if (empresaId) {
+      cargarTodo(Number(empresaId), usuarioId, val ? Number(val) : null);
+    }
+  };
 
   const empresaNombre = useMemo(() => {
     const found = empresas.find((e) => String(e.id) === String(empresaId));
     return found ? found.nombre.toUpperCase() : "EMPRESA";
   }, [empresas, empresaId]);
-
-  const sucursalNombre = useMemo(() => {
-    if (!sucursalId) return "SUCURSAL PRINCIPAL";
-    const found = sucursales.find((s) => String(s.id) === String(sucursalId));
-    return found ? found.nombre.toUpperCase() : "SUCURSAL";
-  }, [sucursales, sucursalId]);
 
   const sucursalesFiltradas = useMemo(
     () =>
@@ -459,10 +543,26 @@ export default function OrdenesCompraDirectasPage() {
   };
 
   const handleGuardarOc = async (enviarAlProveedor: boolean) => {
-    if (!mounted || guardando || lineas.length === 0) return;
+    if (!mounted || guardando) return;
     setMensaje(null);
-    if (!empresaId || !proveedorActual) {
-      setMensaje({ tipo: "err", texto: "Seleccione empresa y proveedor." });
+
+    if (!empresaId) {
+      setMensaje({ tipo: "err", texto: "Seleccione una empresa." });
+      return;
+    }
+    if (!proveedorActual) {
+      setMensaje({ tipo: "err", texto: "Seleccione un proveedor." });
+      return;
+    }
+    if (!fechaOrden) {
+      setMensaje({ tipo: "err", texto: "Ingrese la fecha de la orden." });
+      return;
+    }
+    if (lineas.length === 0) {
+      setMensaje({
+        tipo: "err",
+        texto: "Agregue al menos un artículo a la orden de compra.",
+      });
       return;
     }
 
@@ -482,7 +582,7 @@ export default function OrdenesCompraDirectasPage() {
       proveedor_nombre: proveedorEtiqueta,
       fecha_orden: fechaOrden,
       fecha_entrega_estimada: fechaEntrega || null,
-      observaciones,
+      observaciones: observaciones.trim(),
       enviarAlProveedor,
       items: lineas,
     });
@@ -556,6 +656,14 @@ export default function OrdenesCompraDirectasPage() {
   const bloqueaAgregar = !mounted || articulos.length === 0;
   const bloqueaGuardar = !mounted || guardando || lineas.length === 0;
 
+  if (!mounted) {
+    return (
+      <div className="max-w-7xl mx-auto px-4 py-6 text-xs text-zinc-500">
+        Cargando órdenes de compra directas...
+      </div>
+    );
+  }
+
   return (
     <div className="max-w-7xl mx-auto px-4 py-4 space-y-4 text-xs">
       {/* ENCABEZADO */}
@@ -582,14 +690,59 @@ export default function OrdenesCompraDirectasPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 font-bold shrink-0">
-          <span className="inline-flex items-center gap-1.5 text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 px-3 py-1 rounded-xl border border-indigo-200 dark:border-indigo-800">
+          <div className="flex items-center gap-1.5 text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 px-3 py-1 rounded-xl border border-indigo-200 dark:border-indigo-800">
             <Building2 className="w-3.5 h-3.5 shrink-0" />
-            {empresaNombre}
-          </span>
-          <span className="inline-flex items-center gap-1.5 text-zinc-700 dark:text-zinc-200 bg-zinc-50 dark:bg-zinc-800 px-3 py-1 rounded-xl border border-zinc-200 dark:border-zinc-700">
+            <select
+              aria-label="Empresa activa"
+              value={empresaId}
+              disabled={empresas.length <= 1}
+              onChange={(e) => handleCambioEmpresaEncabezado(e.target.value)}
+              className="bg-transparent font-bold text-indigo-700 dark:text-indigo-300 focus:outline-none cursor-pointer disabled:cursor-default max-w-[190px] truncate"
+            >
+              {empresas.length === 0 ? (
+                <option value={empresaId || "1"} className="dark:bg-zinc-900">
+                  {empresaNombre}
+                </option>
+              ) : (
+                empresas.map((emp) => (
+                  <option
+                    key={emp.id}
+                    value={String(emp.id)}
+                    className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                  >
+                    {emp.nombre}
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-1.5 text-zinc-700 dark:text-zinc-200 bg-zinc-50 dark:bg-zinc-800 px-3 py-1 rounded-xl border border-zinc-200 dark:border-zinc-700">
             <MapPin className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-            {sucursalNombre}
-          </span>
+            <select
+              aria-label="Sucursal activa"
+              value={sucursalId}
+              disabled={!empresaId}
+              onChange={(e) => handleCambioSucursalEncabezado(e.target.value)}
+              className="bg-transparent font-semibold text-zinc-700 dark:text-zinc-200 focus:outline-none cursor-pointer disabled:opacity-60 max-w-[180px] truncate"
+            >
+              <option
+                value=""
+                className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+              >
+                Principal
+              </option>
+              {sucursalesFiltradas.map((s) => (
+                <option
+                  key={s.id}
+                  value={String(s.id)}
+                  className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                >
+                  {s.nombre}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
       </div>
 
@@ -616,74 +769,22 @@ export default function OrdenesCompraDirectasPage() {
           Nueva Orden de Compra Directa
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-          <div className="md:col-span-3">
-            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
-              Empresa *
-            </label>
-            <select
-              value={empresaId}
-              onChange={(e) => {
-                const val = e.target.value;
-                setEmpresaId(val);
-                setSucursalId("");
-                setLineas([]);
-                if (val) cargarTodo(Number(val), usuarioId, null);
-              }}
-              className="w-full px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-bold cursor-pointer"
-            >
-              {empresas.map((emp) => (
-                <option key={emp.id} value={emp.id} className="dark:bg-zinc-900">
-                  {emp.nombre}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="md:col-span-2">
-            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
-              Sucursal
-            </label>
-            <select
-              value={sucursalId}
-              onChange={(e) => {
-                const val = e.target.value;
-                setSucursalId(val);
-                if (empresaId) {
-                  cargarTodo(
-                    Number(empresaId),
-                    usuarioId,
-                    val ? Number(val) : null
-                  );
-                }
-              }}
-              className="w-full px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-semibold cursor-pointer"
-            >
-              <option value="" className="dark:bg-zinc-900">
-                Principal
-              </option>
-              {sucursalesFiltradas.map((s) => (
-                <option key={s.id} value={s.id} className="dark:bg-zinc-900">
-                  {s.nombre}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="md:col-span-3">
-            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
+        {/* UNA SOLA FILA: PROVEEDOR, FECHAS, BUSCADOR DE ARTÍCULO Y AGREGAR ÍTEM */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-end pt-1">
+          <div className="lg:col-span-3">
+            <label className="block text-[11px] font-semibold text-zinc-500 mb-1 truncate">
               Proveedor *
             </label>
             <select
               value={proveedorId}
               onChange={(e) => setProveedorId(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-bold cursor-pointer"
+              className="w-full h-[34px] px-2.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-bold cursor-pointer truncate"
             >
               {proveedores.length === 0 ? (
                 <option value="">Sin proveedores</option>
               ) : (
                 proveedores.map((p) => (
-                  <option key={p.id} value={p.id} className="dark:bg-zinc-900">
+                  <option key={p.id} value={String(p.id)} className="dark:bg-zinc-900">
                     {p.nit ? `${p.nit} — ${p.nombre}` : p.nombre}
                   </option>
                 ))
@@ -691,39 +792,36 @@ export default function OrdenesCompraDirectasPage() {
             </select>
           </div>
 
-          <div className="md:col-span-2">
-            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
+          <div className="lg:col-span-2">
+            <label className="block text-[11px] font-semibold text-zinc-500 mb-1 truncate">
               Fecha Orden *
             </label>
             <input
               type="date"
               value={fechaOrden}
               onChange={(e) => setFechaOrden(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-mono"
+              className="w-full h-[34px] px-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-mono text-[11px]"
             />
           </div>
 
-          <div className="md:col-span-2">
-            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
+          <div className="lg:col-span-2">
+            <label className="block text-[11px] font-semibold text-zinc-500 mb-1 truncate">
               Entrega Estimada
             </label>
             <input
               type="date"
               value={fechaEntrega}
               onChange={(e) => setFechaEntrega(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-mono"
+              className="w-full h-[34px] px-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-mono text-[11px]"
             />
           </div>
-        </div>
 
-        {/* BUSCADOR DE ARTÍCULOS EN TIEMPO REAL */}
-        <div className="flex flex-col sm:flex-row gap-2 items-end pt-1">
-          <div ref={buscadorRef} className="relative flex-1 w-full">
-            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
+          <div ref={buscadorRef} className="relative lg:col-span-3">
+            <label className="block text-[11px] font-semibold text-zinc-500 mb-1 truncate">
               Buscar Artículo (código o nombre)
             </label>
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={busquedaArticulo}
@@ -741,14 +839,14 @@ export default function OrdenesCompraDirectasPage() {
                 placeholder={
                   articulos.length === 0
                     ? "Sin artículos activos"
-                    : "Escribe código o nombre del artículo..."
+                    : "Escribe código o nombre..."
                 }
-                className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-semibold"
+                className="w-full h-[34px] pl-8 pr-2.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-semibold"
               />
             </div>
 
             {dropdownAbierto && articulosFiltrados.length > 0 && (
-              <div className="absolute z-30 mt-1 w-full max-h-60 overflow-y-auto rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-lg divide-y divide-zinc-100 dark:divide-zinc-800">
+              <div className="absolute z-30 mt-1 w-full min-w-[340px] max-h-60 overflow-y-auto rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-lg divide-y divide-zinc-100 dark:divide-zinc-800">
                 {articulosFiltrados.map((a) => (
                   <button
                     key={a.id}
@@ -776,17 +874,19 @@ export default function OrdenesCompraDirectasPage() {
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={handleAgregarArticulo}
-            aria-disabled={bloqueaAgregar}
-            className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold shrink-0 ${
-              bloqueaAgregar ? "opacity-50 cursor-not-allowed" : "cursor-pointer"
-            }`}
-          >
-            <Plus className="w-4 h-4" />
-            Agregar Ítem
-          </button>
+          <div className="lg:col-span-2">
+            <button
+              type="button"
+              onClick={handleAgregarArticulo}
+              aria-disabled={bloqueaAgregar}
+              className={`w-full h-[34px] inline-flex items-center justify-center gap-1 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold whitespace-nowrap ${
+                bloqueaAgregar ? "opacity-50 cursor-not-allowed" : "cursor-pointer"
+              }`}
+            >
+              <Plus className="w-4 h-4 shrink-0" />
+              Agregar Ítem
+            </button>
+          </div>
         </div>
 
         {/* TABLA DE ÍTEMS */}

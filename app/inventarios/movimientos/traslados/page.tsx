@@ -207,7 +207,11 @@ export default function TrasladoBodegasPage() {
 
         setUsuarioNombre(nombreUsr.toUpperCase());
         setTipoUsuario((perfil?.tipo_usuario || "OPERADOR").toUpperCase());
-        setEmpresas(empList);
+
+        const empresasOrdenadas = [...empList].sort((a, b) =>
+          a.nombre.localeCompare(b.nombre, "es", { sensitivity: "base" })
+        );
+        setEmpresas(empresasOrdenadas);
         setSucursales(sucList);
 
         const empCookie = getCookieValue("empresa_activa");
@@ -218,10 +222,10 @@ export default function TrasladoBodegasPage() {
             : null;
 
         const candidataEmp = empresaActivaBD || empCookie || empLocal;
-        let empInicial = empList[0] ? String(empList[0].id) : "";
+        let empInicial = empresasOrdenadas[0] ? String(empresasOrdenadas[0].id) : "";
         if (
           candidataEmp &&
-          empList.some((e) => String(e.id) === String(candidataEmp))
+          empresasOrdenadas.some((e) => String(e.id) === String(candidataEmp))
         ) {
           empInicial = String(candidataEmp);
         }
@@ -240,6 +244,18 @@ export default function TrasladoBodegasPage() {
         const sucsDeEmp = sucList.filter((s) => String(s.empresa_id) === empInicial);
         const sucValida = sucsDeEmp.find((s) => String(s.id) === String(candidataSuc));
         const sucInicial = sucValida ? String(sucValida.id) : "";
+
+        if (empInicial && typeof window !== "undefined") {
+          const empElegida = empresasOrdenadas.find((e) => String(e.id) === empInicial);
+          localStorage.setItem("empresa_activa", empInicial);
+          localStorage.setItem("empresa_id", empInicial);
+          if (empElegida) {
+            localStorage.setItem("empresa_activa_nombre", empElegida.nombre);
+          }
+          document.cookie = `empresa_activa=${encodeURIComponent(
+            empInicial
+          )}; path=/; max-age=86400; SameSite=Lax`;
+        }
 
         setEmpresaId(empInicial);
         setSucursalId(sucInicial);
@@ -276,14 +292,26 @@ export default function TrasladoBodegasPage() {
       }
       if (empObj) {
         localStorage.setItem("empresa_activa_nombre", empObj.nombre);
+        document.cookie = `empresa_activa_nombre=${encodeURIComponent(
+          empObj.nombre
+        )}; path=/; max-age=86400; SameSite=Lax`;
       }
       if (sucNum) {
         localStorage.setItem("sucursal_activa", String(sucNum));
+        document.cookie = `sucursal_activa=${encodeURIComponent(
+          String(sucNum)
+        )}; path=/; max-age=86400; SameSite=Lax`;
       } else {
         localStorage.removeItem("sucursal_activa");
+        localStorage.removeItem("sucursal_activa_nombre");
+        document.cookie = "sucursal_activa=; path=/; max-age=0; SameSite=Lax";
+        document.cookie = "sucursal_activa_nombre=; path=/; max-age=0; SameSite=Lax";
       }
       if (sucObj) {
         localStorage.setItem("sucursal_activa_nombre", sucObj.nombre);
+        document.cookie = `sucursal_activa_nombre=${encodeURIComponent(
+          sucObj.nombre
+        )}; path=/; max-age=86400; SameSite=Lax`;
       }
     }
 
@@ -302,6 +330,12 @@ export default function TrasladoBodegasPage() {
   };
 
   const handleCambioEmpresa = async (val: string) => {
+    if (!val) return;
+    if (empresas.length > 0 && !empresas.some((e) => String(e.id) === String(val))) {
+      setMensaje({ tipo: "err", texto: "No tiene permisos para la empresa seleccionada." });
+      return;
+    }
+    setMensaje(null);
     setEmpresaId(val);
     setSucursalId("");
     setBodegaOrigenId("");
@@ -313,6 +347,21 @@ export default function TrasladoBodegasPage() {
   };
 
   const handleCambioSucursal = async (val: string) => {
+    if (
+      val &&
+      !sucursales.some(
+        (s) =>
+          String(s.id) === String(val) &&
+          (!empresaId || String(s.empresa_id) === String(empresaId))
+      )
+    ) {
+      setMensaje({
+        tipo: "err",
+        texto: "La sucursal seleccionada no pertenece a la empresa.",
+      });
+      return;
+    }
+    setMensaje(null);
     setSucursalId(val);
     setBodegaOrigenId("");
     setBodegaDestinoId("");
@@ -465,7 +514,7 @@ export default function TrasladoBodegasPage() {
       sucursal_id: sucursalId ? Number(sucursalId) : null,
       bodega_origen_id: Number(bodegaOrigenId),
       bodega_destino_id: Number(bodegaDestinoId),
-      observaciones,
+      observaciones: observaciones.trim(),
       usuario_id: uid,
       lineas: lineas.map((l) => ({
         articulo_id: l.articulo_id,
@@ -492,14 +541,6 @@ export default function TrasladoBodegasPage() {
     });
     setGuardando(false);
   };
-
-  const empresaActualNombre =
-    empresas.find((e) => String(e.id) === empresaId)?.nombre.toUpperCase() ||
-    "EMPRESA ACTIVA";
-  const sucursalActualNombre = sucursalId
-    ? sucursales.find((s) => String(s.id) === sucursalId)?.nombre.toUpperCase() ||
-      "SUCURSAL"
-    : "TODA LA EMPRESA";
 
   if (!isMounted || cargando) {
     return (
@@ -545,16 +586,62 @@ export default function TrasladoBodegasPage() {
         </div>
 
         <div className="flex flex-wrap xl:flex-nowrap items-center gap-2 shrink-0">
-          <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs whitespace-nowrap">
-            <span className="inline-flex items-center gap-1.5 font-bold text-indigo-600 dark:text-indigo-400">
-              <Building2 className="w-3.5 h-3.5 shrink-0" />
-              {empresaActualNombre}
-            </span>
+          <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs">
+            <div className="flex items-center gap-1.5">
+              <Building2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <select
+                aria-label="Empresa activa"
+                value={empresaId}
+                disabled={empresas.length <= 1}
+                onChange={(e) => handleCambioEmpresa(e.target.value)}
+                className="bg-transparent font-bold text-indigo-600 dark:text-indigo-400 focus:outline-none cursor-pointer disabled:cursor-default max-w-[180px] truncate"
+              >
+                {empresas.length === 0 ? (
+                  <option value="" className="dark:bg-zinc-900">
+                    Sin empresas
+                  </option>
+                ) : (
+                  empresas.map((emp) => (
+                    <option
+                      key={emp.id}
+                      value={emp.id}
+                      className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                    >
+                      {emp.nombre}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+
             <span className="text-zinc-300 dark:text-zinc-600">|</span>
-            <span className="inline-flex items-center gap-1.5 font-medium text-zinc-600 dark:text-zinc-300">
+
+            <div className="flex items-center gap-1.5">
               <MapPin className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-              {sucursalActualNombre}
-            </span>
+              <select
+                aria-label="Sucursal activa"
+                value={sucursalId}
+                disabled={!empresaId}
+                onChange={(e) => handleCambioSucursal(e.target.value)}
+                className="bg-transparent font-semibold text-zinc-700 dark:text-zinc-200 focus:outline-none cursor-pointer disabled:opacity-60 max-w-[180px] truncate"
+              >
+                <option
+                  value=""
+                  className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                >
+                  Todas / General
+                </option>
+                {sucursalesEmpresa.map((suc) => (
+                  <option
+                    key={suc.id}
+                    value={suc.id}
+                    className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                  >
+                    {suc.nombre}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs whitespace-nowrap">
@@ -569,61 +656,28 @@ export default function TrasladoBodegasPage() {
         </div>
       </div>
 
-      {/* CONTEXTO EMPRESA, SUCURSAL Y LECTOR */}
+      {/* LECTOR DE CÓDIGO DE BARRAS */}
       <div className="bg-gradient-to-r from-indigo-50 via-blue-50/80 to-white dark:from-indigo-950/50 dark:via-blue-950/30 dark:to-zinc-900 border border-indigo-200 dark:border-indigo-800/70 p-4 rounded-2xl shadow-sm space-y-3">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
-          <div className="lg:col-span-4 bg-white dark:bg-zinc-900 px-3 py-2.5 rounded-xl border-2 border-indigo-200 dark:border-indigo-700 shadow-xs flex items-center gap-2.5">
-            <Building2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-            <select
-              aria-label="Empresa"
-              value={empresaId}
-              onChange={(e) => handleCambioEmpresa(e.target.value)}
-              className="w-full bg-transparent text-sm font-extrabold text-zinc-900 dark:text-zinc-100 focus:outline-none cursor-pointer"
-            >
-              {empresas.map((emp) => (
-                <option key={emp.id} value={emp.id} className="dark:bg-zinc-900">
-                  {emp.nombre}
-                </option>
-              ))}
-            </select>
-          </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-bold text-indigo-900 dark:text-indigo-200">
+            Captura rápida de artículos para traslado
+          </span>
 
-          <div className="lg:col-span-5 bg-white dark:bg-zinc-900 px-3 py-2.5 rounded-xl border-2 border-blue-200 dark:border-blue-700 shadow-xs flex items-center gap-2.5">
-            <MapPin className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-            <select
-              aria-label="Sucursal"
-              value={sucursalId}
-              onChange={(e) => handleCambioSucursal(e.target.value)}
-              className="w-full bg-transparent text-sm font-bold text-zinc-900 dark:text-zinc-100 focus:outline-none cursor-pointer"
-            >
-              <option value="" className="dark:bg-zinc-900">
-                Todas las sucursales (Toda la empresa)
-              </option>
-              {sucursalesEmpresa.map((suc) => (
-                <option key={suc.id} value={suc.id} className="dark:bg-zinc-900">
-                  {suc.nombre}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="lg:col-span-3 flex justify-end">
-            <button
-              type="button"
-              onClick={() => {
-                setLectorActivo((prev) => !prev);
-                setTimeout(() => lectorInputRef.current?.focus(), 50);
-              }}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                lectorActivo
-                  ? "bg-amber-500 text-white border-amber-600"
-                  : "bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50"
-              }`}
-            >
-              <ScanBarcode className="w-4 h-4" />
-              {lectorActivo ? "Lector Listo" : "Lector Barras"}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setLectorActivo((prev) => !prev);
+              setTimeout(() => lectorInputRef.current?.focus(), 50);
+            }}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+              lectorActivo
+                ? "bg-amber-500 text-white border-amber-600"
+                : "bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50"
+            }`}
+          >
+            <ScanBarcode className="w-4 h-4" />
+            {lectorActivo ? "Lector Listo" : "Lector Barras"}
+          </button>
         </div>
 
         {lectorActivo && (
@@ -659,7 +713,7 @@ export default function TrasladoBodegasPage() {
 
           <button
             type="submit"
-            disabled={guardando}
+            disabled={guardando || !empresaId}
             className="inline-flex items-center justify-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-xl text-xs font-bold transition shadow-sm disabled:opacity-50 cursor-pointer"
           >
             <Plus className="w-4 h-4" />

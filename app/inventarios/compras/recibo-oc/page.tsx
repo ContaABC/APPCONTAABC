@@ -11,6 +11,7 @@ import {
   ArrowLeft,
   Building2,
   MapPin,
+  UserCheck,
   ClipboardCheck,
   Receipt,
   CheckCircle2,
@@ -66,6 +67,12 @@ function getSucursalActivaStorage(): string {
     getCookieValue("sucursal_activa") ||
     ""
   );
+}
+
+function limpiarNombreSinCorreo(valor?: string | null): string {
+  const txt = String(valor || "").trim();
+  if (!txt || txt.includes("@")) return "";
+  return txt;
 }
 
 function formatoMoneda(val: number): string {
@@ -288,6 +295,9 @@ export default function ReciboOcFacturaPage() {
   const hoyIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
   const [isMounted, setIsMounted] = useState(false);
+  const [usuarioNombre, setUsuarioNombre] = useState("USUARIO ACTIVO");
+  const [tipoUsuario, setTipoUsuario] = useState("OPERADOR");
+
   const [empresaId, setEmpresaId] = useState<string>("");
   const [sucursalId, setSucursalId] = useState<string>("");
   const [empresas, setEmpresas] = useState<EmpresaOption[]>([]);
@@ -345,15 +355,53 @@ export default function ReciboOcFacturaPage() {
   const cargarEmpresasPermitidasCliente = useCallback(async (): Promise<{
     empresasPermitidas: EmpresaOption[];
     empresaActivaUsuario: string;
+    nombreUsr: string;
+    rolUsr: string;
   }> => {
     const client = getBrowserSupabase();
     let empresaActivaUsuario = "";
+    let nombreUsr = "USUARIO ACTIVO";
+    let rolUsr = "OPERADOR";
 
     try {
       const { data: authData } = await client.auth.getUser();
       const user = authData?.user;
 
       if (user?.id) {
+        const metaNombre =
+          limpiarNombreSinCorreo(user.user_metadata?.full_name) ||
+          limpiarNombreSinCorreo(user.user_metadata?.name) ||
+          limpiarNombreSinCorreo(
+            [user.user_metadata?.nombres, user.user_metadata?.apellidos]
+              .filter(Boolean)
+              .join(" ")
+          ) ||
+          limpiarNombreSinCorreo(user.user_metadata?.nombre);
+
+        if (metaNombre) {
+          nombreUsr = metaNombre;
+        }
+
+        const { data: perfil } = await client
+          .from("usuarios")
+          .select("nombres, apellidos, nombre, tipo_usuario")
+          .eq("id", user.id)
+          .maybeSingle();
+
+        if (perfil) {
+          const fullPerfil =
+            limpiarNombreSinCorreo(
+              [perfil.nombres, perfil.apellidos].filter(Boolean).join(" ")
+            ) || limpiarNombreSinCorreo((perfil as any).nombre);
+
+          if (fullPerfil) {
+            nombreUsr = fullPerfil;
+          }
+          if (perfil.tipo_usuario) {
+            rolUsr = String(perfil.tipo_usuario).trim().toUpperCase();
+          }
+        }
+
         const { data: permisos } = await client
           .from("usuario_permisos_tx")
           .select("empresa_id, es_activa")
@@ -393,6 +441,8 @@ export default function ReciboOcFacturaPage() {
                   nit_identificacion: String(e.nit_identificacion || "").trim(),
                 })),
                 empresaActivaUsuario,
+                nombreUsr: nombreUsr.toUpperCase(),
+                rolUsr,
               };
             }
           }
@@ -402,7 +452,12 @@ export default function ReciboOcFacturaPage() {
       // Fallback
     }
 
-    return { empresasPermitidas: [], empresaActivaUsuario };
+    return {
+      empresasPermitidas: [],
+      empresaActivaUsuario,
+      nombreUsr: nombreUsr.toUpperCase(),
+      rolUsr,
+    };
   }, []);
 
   const cargarDatosEmpresa = useCallback(
@@ -453,13 +508,17 @@ export default function ReciboOcFacturaPage() {
         const { data: authData } = await client.auth.getUser();
         const uid = authData?.user?.id || null;
 
-        const { empresasPermitidas, empresaActivaUsuario } =
-          await cargarEmpresasPermitidasCliente();
+        const {
+          empresasPermitidas,
+          empresaActivaUsuario,
+          nombreUsr,
+          rolUsr,
+        } = await cargarEmpresasPermitidasCliente();
 
         const storageEmp = getEmpresaActivaStorage();
         const storageSuc = getSucursalActivaStorage();
 
-        let listaEmp = empresasPermitidas;
+        let listaEmp = [...empresasPermitidas];
         let empInicial =
           empresaActivaUsuario ||
           storageEmp ||
@@ -468,9 +527,13 @@ export default function ReciboOcFacturaPage() {
         if (listaEmp.length === 0) {
           const probe = await listarOcsParaRecibo(Number(empInicial || 1), uid);
           if (probe.empresas && probe.empresas.length > 0) {
-            listaEmp = probe.empresas;
+            listaEmp = [...probe.empresas];
           }
         }
+
+        listaEmp.sort((a, b) =>
+          a.nombre.localeCompare(b.nombre, "es", { sensitivity: "base" })
+        );
 
         if (
           listaEmp.length > 0 &&
@@ -479,10 +542,23 @@ export default function ReciboOcFacturaPage() {
           empInicial = String(listaEmp[0].id);
         }
 
+        const datosIniciales = empInicial
+          ? await listarOcsParaRecibo(Number(empInicial), uid)
+          : null;
+        const sucsDisponibles = datosIniciales?.sucursales || [];
+        const sucValida = sucsDisponibles.find(
+          (s) =>
+            String(s.id) === String(storageSuc) &&
+            (!empInicial || String(s.empresa_id) === String(empInicial))
+        );
+        const sucInicial = sucValida ? String(sucValida.id) : "";
+
         if (cancelado) return;
+        setUsuarioNombre(nombreUsr);
+        setTipoUsuario(rolUsr);
         setEmpresas(listaEmp);
         setEmpresaId(empInicial);
-        setSucursalId(storageSuc);
+        setSucursalId(sucInicial);
 
         if (empInicial) {
           await cargarDatosEmpresa(Number(empInicial), uid);
@@ -497,6 +573,72 @@ export default function ReciboOcFacturaPage() {
       cancelado = true;
     };
   }, [cargarEmpresasPermitidasCliente, cargarDatosEmpresa]);
+
+  const handleSeleccionEmpresa = async (val: string) => {
+    if (!val) return;
+    if (empresas.length > 0 && !empresas.some((e) => String(e.id) === String(val))) {
+      setMensaje({
+        tipo: "err",
+        texto: "No tiene permisos para la empresa seleccionada.",
+      });
+      return;
+    }
+    setMensaje(null);
+    setEmpresaId(val);
+    setSucursalId("");
+    if (typeof window !== "undefined") {
+      const empObj = empresas.find((e) => String(e.id) === String(val));
+      localStorage.setItem("empresa_activa", val);
+      localStorage.setItem("empresa_id", val);
+      if (empObj) {
+        localStorage.setItem("empresa_activa_nombre", empObj.nombre);
+      }
+      document.cookie = `empresa_activa=${encodeURIComponent(
+        val
+      )}; path=/; max-age=86400; SameSite=Lax`;
+      localStorage.removeItem("sucursal_activa");
+      localStorage.removeItem("sucursal_activa_nombre");
+      document.cookie = "sucursal_activa=; path=/; max-age=0; SameSite=Lax";
+      document.cookie = "sucursal_activa_nombre=; path=/; max-age=0; SameSite=Lax";
+    }
+    await cargarDatosEmpresa(Number(val));
+  };
+
+  const handleSeleccionSucursal = (val: string) => {
+    if (
+      val &&
+      !sucursales.some(
+        (s) =>
+          String(s.id) === String(val) &&
+          (!empresaId || String(s.empresa_id) === String(empresaId))
+      )
+    ) {
+      setMensaje({
+        tipo: "err",
+        texto: "La sucursal seleccionada no pertenece a la empresa.",
+      });
+      return;
+    }
+    setMensaje(null);
+    setSucursalId(val);
+    if (typeof window !== "undefined") {
+      if (val) {
+        const sucObj = sucursales.find((s) => String(s.id) === String(val));
+        localStorage.setItem("sucursal_activa", val);
+        if (sucObj) {
+          localStorage.setItem("sucursal_activa_nombre", sucObj.nombre);
+        }
+        document.cookie = `sucursal_activa=${encodeURIComponent(
+          val
+        )}; path=/; max-age=86400; SameSite=Lax`;
+      } else {
+        localStorage.removeItem("sucursal_activa");
+        localStorage.removeItem("sucursal_activa_nombre");
+        document.cookie = "sucursal_activa=; path=/; max-age=0; SameSite=Lax";
+        document.cookie = "sucursal_activa_nombre=; path=/; max-age=0; SameSite=Lax";
+      }
+    }
+  };
 
   const handleCruzarXmlConOc = async (
     e: React.ChangeEvent<HTMLInputElement>
@@ -659,17 +801,6 @@ export default function ReciboOcFacturaPage() {
     [ocs, ocSeleccionadaId]
   );
 
-  const empresaNombre = useMemo(() => {
-    const found = empresas.find((e) => String(e.id) === String(empresaId));
-    return found ? found.nombre.toUpperCase() : "EMPRESA";
-  }, [empresas, empresaId]);
-
-  const sucursalNombre = useMemo(() => {
-    if (!sucursalId) return "TODAS LAS SUCURSALES";
-    const found = sucursales.find((s) => String(s.id) === String(sucursalId));
-    return found ? found.nombre.toUpperCase() : "SUCURSAL";
-  }, [sucursales, sucursalId]);
-
   const sucursalesFiltradas = useMemo(
     () =>
       sucursales.filter(
@@ -715,8 +846,25 @@ export default function ReciboOcFacturaPage() {
 
   const handleConfirmarReciboYFactura = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!empresaId || !ocActual) return;
     setMensaje(null);
+
+    if (!empresaId) {
+      setMensaje({ tipo: "err", texto: "Seleccione una empresa." });
+      return;
+    }
+    if (!ocActual) {
+      setMensaje({ tipo: "err", texto: "Seleccione una Orden de Compra." });
+      return;
+    }
+    if (!numeroFactura.trim()) {
+      setMensaje({ tipo: "err", texto: "Ingrese el número de factura." });
+      return;
+    }
+    if (!fechaEmision) {
+      setMensaje({ tipo: "err", texto: "Ingrese la fecha de emisión." });
+      return;
+    }
+
     setGuardando(true);
 
     const claseObj = clasesDocumento.find(
@@ -740,8 +888,8 @@ export default function ReciboOcFacturaPage() {
       tercero_nit: ocActual.tercero_nit,
       tercero_nombre: ocActual.tercero_nombre,
       prefijo,
-      numero_factura: numeroFactura,
-      cufe_cude: cufeCude,
+      numero_factura: numeroFactura.trim(),
+      cufe_cude: cufeCude.trim(),
       fecha_emision: fechaEmision,
       fecha_vencimiento: fechaVencimiento,
       fecha_recepcion: fechaRecepcion,
@@ -809,23 +957,84 @@ export default function ReciboOcFacturaPage() {
           </div>
           <div className="min-w-0">
             <h1 className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100 truncate">
-              Recibo de Orden de Compra y Factura · {empresaNombre}
+              Recibo de Orden de Compra y Factura
             </h1>
             <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
-              Empresa, sucursal, OC y clase arriba · XML y cruce abajo.
+              Recepción de mercancía y registro contable de factura.
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 text-xs font-bold shrink-0">
-          <span className="inline-flex items-center gap-1.5 text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 px-3 py-1 rounded-xl border border-indigo-200 dark:border-indigo-800">
-            <Building2 className="w-3.5 h-3.5 shrink-0" />
-            {empresaNombre}
-          </span>
-          <span className="inline-flex items-center gap-1.5 text-zinc-700 dark:text-zinc-200 bg-zinc-50 dark:bg-zinc-800 px-3 py-1 rounded-xl border border-zinc-200 dark:border-zinc-700">
-            <MapPin className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-            {sucursalNombre}
-          </span>
+        <div className="flex flex-wrap xl:flex-nowrap items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs">
+            <div className="flex items-center gap-1.5">
+              <Building2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <select
+                aria-label="Empresa activa"
+                value={empresaId}
+                disabled={empresas.length <= 1}
+                onChange={(e) => handleSeleccionEmpresa(e.target.value)}
+                className="bg-transparent font-bold text-indigo-600 dark:text-indigo-400 focus:outline-none cursor-pointer disabled:cursor-default max-w-[180px] truncate"
+              >
+                {empresas.length === 0 ? (
+                  <option value="" className="dark:bg-zinc-900">
+                    Sin empresas
+                  </option>
+                ) : (
+                  empresas.map((emp) => (
+                    <option
+                      key={emp.id}
+                      value={emp.id}
+                      className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                    >
+                      {emp.nombre}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+
+            <span className="text-zinc-300 dark:text-zinc-600">|</span>
+
+            <div className="flex items-center gap-1.5">
+              <MapPin className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+              <select
+                aria-label="Sucursal activa"
+                value={sucursalId}
+                disabled={!empresaId}
+                onChange={(e) => handleSeleccionSucursal(e.target.value)}
+                className="bg-transparent font-medium text-zinc-600 dark:text-zinc-300 focus:outline-none cursor-pointer disabled:opacity-60 max-w-[180px] truncate"
+              >
+                <option
+                  value=""
+                  className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                >
+                  Todas las sucursales
+                </option>
+                {sucursalesFiltradas.map((suc) => (
+                  <option
+                    key={suc.id}
+                    value={suc.id}
+                    className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                  >
+                    {suc.nombre}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs whitespace-nowrap">
+            <UserCheck className="w-4 h-4 text-blue-600 shrink-0" />
+            <div className="leading-tight">
+              <p className="font-bold text-zinc-800 dark:text-zinc-200">
+                {usuarioNombre}
+              </p>
+              <span className="text-[10px] font-bold uppercase text-blue-600 dark:text-blue-400">
+                {tipoUsuario}
+              </span>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -846,73 +1055,10 @@ export default function ReciboOcFacturaPage() {
         </div>
       )}
 
-      {/* 1. FILA SUPERIOR: EMPRESA, SUCURSAL, OC Y CLASE DE DOCUMENTO EN UNA SOLA FILA */}
+      {/* 1. FILA SUPERIOR: OC Y CLASE DE DOCUMENTO */}
       <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 px-4 py-3 rounded-2xl shadow-sm text-xs">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
-          <div className="lg:col-span-3">
-            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
-              Empresa *
-            </label>
-            <select
-              value={empresaId}
-              onChange={(e) => {
-                const val = e.target.value;
-                setEmpresaId(val);
-                setSucursalId("");
-                if (typeof window !== "undefined") {
-                  localStorage.setItem("empresa_activa", val);
-                  localStorage.setItem("empresa_id", val);
-                  document.cookie = `empresa_activa=${encodeURIComponent(
-                    val
-                  )}; path=/; max-age=86400; SameSite=Lax`;
-                  localStorage.removeItem("sucursal_activa");
-                }
-                if (val) cargarDatosEmpresa(Number(val));
-              }}
-              className="w-full px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-bold cursor-pointer truncate"
-            >
-              {empresas.map((emp) => (
-                <option key={emp.id} value={emp.id} className="dark:bg-zinc-900">
-                  {emp.nombre}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="lg:col-span-2">
-            <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
-              Sucursal
-            </label>
-            <select
-              value={sucursalId}
-              onChange={(e) => {
-                const val = e.target.value;
-                setSucursalId(val);
-                if (typeof window !== "undefined") {
-                  if (val) {
-                    localStorage.setItem("sucursal_activa", val);
-                    document.cookie = `sucursal_activa=${encodeURIComponent(
-                      val
-                    )}; path=/; max-age=86400; SameSite=Lax`;
-                  } else {
-                    localStorage.removeItem("sucursal_activa");
-                  }
-                }
-              }}
-              className="w-full px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-semibold cursor-pointer truncate"
-            >
-              <option value="" className="dark:bg-zinc-900">
-                Todas
-              </option>
-              {sucursalesFiltradas.map((s) => (
-                <option key={s.id} value={s.id} className="dark:bg-zinc-900">
-                  {s.nombre}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="lg:col-span-4">
+          <div className="lg:col-span-7">
             <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
               Orden de Compra *
             </label>
@@ -937,7 +1083,7 @@ export default function ReciboOcFacturaPage() {
             </select>
           </div>
 
-          <div className="lg:col-span-3">
+          <div className="lg:col-span-5">
             <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
               Clase de Documento
             </label>
@@ -1231,102 +1377,109 @@ export default function ReciboOcFacturaPage() {
 
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
-  <thead>
-    <tr className="border-b border-zinc-200 dark:border-zinc-800 text-[10px] font-bold uppercase text-zinc-500 bg-zinc-50 dark:bg-zinc-800/50">
-      <th className="py-1.5 px-3">Código</th>
-      <th className="py-1.5 px-3">Artículo</th>
-      <th className="py-1.5 px-3 text-right">Pedida OC</th>
-      <th className="py-1.5 px-3 text-right">A Recibir</th>
-      <th className="py-1.5 px-3 text-right">Costo Unit.</th>
-      <th className="py-1.5 px-3 text-right">IVA</th>
-      <th className="py-1.5 px-3">Diferencia / Estado</th>
-      <th className="py-1.5 px-3 text-right">Subtotal</th>
-    </tr>
-  </thead>
-  <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-    {lineasVisibles.length === 0 ? (
-      <tr>
-        <td
-          colSpan={8}
-          className="py-3 px-3 text-center text-emerald-700 font-semibold"
-        >
-          {cruceXmlAplicado
-            ? "Todos los artículos de la factura XML cuadran con la OC."
-            : "Seleccione una Orden de Compra para cargar sus ítems."}
-        </td>
-      </tr>
-    ) : (
-      lineasVisibles.map(({ item: l, originalIndex: idx }) => {
-        const cantRec = Number(l.cantidad_a_recibir || 0);
-        const costoUnit = Number(l.costo_unitario || 0);
-        const pctIva = Number(l.porcentaje_iva || 0);
-        const base = cantRec * costoUnit;
-        const valorIva = base * (pctIva / 100);
+              <thead>
+                <tr className="border-b border-zinc-200 dark:border-zinc-800 text-[10px] font-bold uppercase text-zinc-500 bg-zinc-50 dark:bg-zinc-800/50">
+                  <th className="py-1.5 px-3">Código</th>
+                  <th className="py-1.5 px-3">Artículo</th>
+                  <th className="py-1.5 px-3 text-right">Pedida OC</th>
+                  <th className="py-1.5 px-3 text-right">A Recibir</th>
+                  <th className="py-1.5 px-3 text-right">Costo Unit.</th>
+                  <th className="py-1.5 px-3 text-right">IVA</th>
+                  <th className="py-1.5 px-3">Diferencia / Estado</th>
+                  <th className="py-1.5 px-3 text-right">Subtotal</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
+                {lineasVisibles.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={8}
+                      className="py-3 px-3 text-center text-emerald-700 font-semibold"
+                    >
+                      {cruceXmlAplicado
+                        ? "Todos los artículos de la factura XML cuadran con la OC."
+                        : "Seleccione una Orden de Compra para cargar sus ítems."}
+                    </td>
+                  </tr>
+                ) : (
+                  lineasVisibles.map(({ item: l, originalIndex: idx }) => {
+                    const cantRec = Number(l.cantidad_a_recibir || 0);
+                    const costoUnit = Number(l.costo_unitario || 0);
+                    const pctIva = Number(l.porcentaje_iva || 0);
+                    const base = cantRec * costoUnit;
+                    const valorIva = base * (pctIva / 100);
 
-        return (
-          <tr key={l.id} className="hover:bg-zinc-50/70 dark:hover:bg-zinc-800/30">
-            <td className="py-1 px-3 font-mono font-bold text-indigo-600 whitespace-nowrap">
-              {l.codigo_articulo}
-            </td>
-            <td className="py-1 px-3 font-semibold">
-              {l.nombre_articulo}
-            </td>
-            <td className="py-1 px-3 text-right font-mono whitespace-nowrap">
-              {l.cantidad} {l.presentacion}
-            </td>
-            <td className="py-1 px-3 text-right whitespace-nowrap">
-              <input
-                type="number"
-                step="any"
-                value={l.cantidad_a_recibir}
-                onChange={(e) => {
-                  const val = Math.max(0, Number(e.target.value || 0));
-                  setLineasRecibo((prev) =>
-                    prev.map((it, i) =>
-                      i === idx ? { ...it, cantidad_a_recibir: val } : it
-                    )
-                  );
-                }}
-                className={`w-24 text-right px-2 py-0.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-transparent font-mono font-bold ${SIN_FLECHAS_NUM}`}
-              />
-            </td>
-            <td className="py-1 px-3 text-right whitespace-nowrap">
-              <InputMonedaEditable
-                value={l.costo_unitario}
-                onChange={(val) => {
-                  setLineasRecibo((prev) =>
-                    prev.map((it, i) =>
-                      i === idx ? { ...it, costo_unitario: val } : it
-                    )
-                  );
-                }}
-                className="w-28 !py-0.5"
-              />
-            </td>
-            <td className="py-1 px-3 text-right font-mono whitespace-nowrap">
-              <span className="font-semibold">{formatoMoneda(valorIva)}</span>{" "}
-              <span className="text-[11px] text-zinc-500">({pctIva}%)</span>
-            </td>
-            <td className="py-1 px-3 whitespace-nowrap">
-              {l.motivo_diferencia.length > 0 ? (
-                <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">
-                  {l.motivo_diferencia.join(" · ")}
-                </span>
-              ) : (
-                <span className="text-[11px] text-emerald-700 font-semibold">
-                  Cuadra
-                </span>
-              )}
-            </td>
-            <td className="py-1 px-3 text-right font-mono font-bold whitespace-nowrap">
-              {formatoMoneda(base)}
-            </td>
-          </tr>
-        );
-      })
-    )}
-  </tbody>
-</table>
+                    return (
+                      <tr
+                        key={l.id}
+                        className="hover:bg-zinc-50/70 dark:hover:bg-zinc-800/30"
+                      >
+                        <td className="py-1 px-3 font-mono font-bold text-indigo-600 whitespace-nowrap">
+                          {l.codigo_articulo}
+                        </td>
+                        <td className="py-1 px-3 font-semibold">
+                          {l.nombre_articulo}
+                        </td>
+                        <td className="py-1 px-3 text-right font-mono whitespace-nowrap">
+                          {l.cantidad} {l.presentacion}
+                        </td>
+                        <td className="py-1 px-3 text-right whitespace-nowrap">
+                          <input
+                            type="number"
+                            step="any"
+                            value={l.cantidad_a_recibir}
+                            onChange={(e) => {
+                              const val = Math.max(0, Number(e.target.value || 0));
+                              setLineasRecibo((prev) =>
+                                prev.map((it, i) =>
+                                  i === idx ? { ...it, cantidad_a_recibir: val } : it
+                                )
+                              );
+                            }}
+                            className={`w-24 text-right px-2 py-0.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-transparent font-mono font-bold ${SIN_FLECHAS_NUM}`}
+                          />
+                        </td>
+                        <td className="py-1 px-3 text-right whitespace-nowrap">
+                          <InputMonedaEditable
+                            value={l.costo_unitario}
+                            onChange={(val) => {
+                              setLineasRecibo((prev) =>
+                                prev.map((it, i) =>
+                                  i === idx ? { ...it, costo_unitario: val } : it
+                                )
+                              );
+                            }}
+                            className="w-28 !py-0.5"
+                          />
+                        </td>
+                        <td className="py-1 px-3 text-right font-mono whitespace-nowrap">
+                          <span className="font-semibold">
+                            {formatoMoneda(valorIva)}
+                          </span>{" "}
+                          <span className="text-[11px] text-zinc-500">
+                            ({pctIva}%)
+                          </span>
+                        </td>
+                        <td className="py-1 px-3 whitespace-nowrap">
+                          {l.motivo_diferencia.length > 0 ? (
+                            <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">
+                              {l.motivo_diferencia.join(" · ")}
+                            </span>
+                          ) : (
+                            <span className="text-[11px] text-emerald-700 font-semibold">
+                              Cuadra
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-1 px-3 text-right font-mono font-bold whitespace-nowrap">
+                          {formatoMoneda(base)}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
           </div>
         </div>
       </form>

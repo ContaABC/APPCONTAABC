@@ -168,13 +168,62 @@ function parsearCsvExcel(texto: string): FilaImportacionArticulo[] {
   return filas;
 }
 
-function leerArchivoComoDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ""));
-    reader.onerror = () => reject(new Error("No se pudo leer la imagen."));
-    reader.readAsDataURL(file);
-  });
+function generarSvgCode128(textoRaw: string): string {
+  const texto = (textoRaw || "000000").trim();
+  const PATRONES: Record<number, string> = {
+    0: "212222", 1: "222122", 2: "222221", 3: "121223", 4: "121322", 5: "131222",
+    6: "122213", 7: "122312", 8: "132212", 9: "221213", 10: "221312", 11: "231212",
+    12: "112232", 13: "122132", 14: "122231", 15: "113222", 16: "123122", 17: "123221",
+    18: "223211", 19: "221132", 20: "221231", 21: "213212", 22: "223112", 23: "312131",
+    24: "311222", 25: "321122", 26: "321221", 27: "312212", 28: "322112", 29: "322211",
+    30: "212123", 31: "212321", 32: "232121", 33: "111323", 34: "131123", 35: "131321",
+    36: "112313", 37: "132113", 38: "132311", 39: "211313", 40: "231113", 41: "231311",
+    42: "112133", 43: "112331", 44: "132131", 45: "113123", 46: "113321", 47: "133121",
+    48: "313121", 49: "211331", 50: "231131", 51: "213113", 52: "213311", 53: "213131",
+    54: "311123", 55: "311321", 56: "331121", 57: "312113", 58: "312311", 59: "332111",
+    60: "314111", 61: "221411", 62: "431111", 63: "111224", 64: "111422", 65: "121124",
+    66: "121421", 67: "141122", 68: "141221", 69: "112214", 70: "112412", 71: "122114",
+    72: "122411", 73: "142112", 74: "142211", 75: "241211", 76: "221114", 77: "413111",
+    78: "241112", 79: "134111", 80: "111242", 81: "121142", 82: "121241", 83: "114212",
+    84: "124112", 85: "124211", 86: "411212", 87: "421112", 88: "421211", 89: "212141",
+    90: "214121", 91: "412121", 92: "111143", 93: "111341", 94: "131141",
+    104: "211214",
+    106: "2331112",
+  };
+
+  const codigos: number[] = [104];
+  for (let i = 0; i < texto.length; i++) {
+    const code = texto.charCodeAt(i);
+    codigos.push(code >= 32 && code <= 126 ? code - 32 : 0);
+  }
+
+  let suma = codigos[0];
+  for (let i = 1; i < codigos.length; i++) {
+    suma += codigos[i] * i;
+  }
+  const checksum = suma % 103;
+  codigos.push(checksum);
+  codigos.push(106);
+
+  let x = 8;
+  const altura = 46;
+  const rects: string[] = [];
+
+  for (const idx of codigos) {
+    const patron = PATRONES[idx] || PATRONES[0];
+    for (let j = 0; j < patron.length; j++) {
+      const ancho = Number(patron[j]);
+      if (j % 2 === 0) {
+        rects.push(
+          `<rect x="${x}" y="4" width="${ancho}" height="${altura}" fill="#000000" />`
+        );
+      }
+      x += ancho;
+    }
+  }
+
+  const anchoTotal = x + 8;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${anchoTotal}" height="${altura + 8}" viewBox="0 0 ${anchoTotal} ${altura + 8}">${rects.join("")}</svg>`;
 }
 
 export default function ArticulosCatalogoPage() {
@@ -274,6 +323,33 @@ export default function ArticulosCatalogoPage() {
     }
   }, []);
 
+  const limpiarFormulario = () => {
+    setEditId(null);
+    setCodigoEditActual("");
+    setParametroCodigoId("");
+    setNombre("");
+    setFotoUrl("");
+    setPresentacion("UNIDAD");
+    setTipoUso("AMBOS");
+    setEstadoArticulo("DISPONIBLE");
+    setManejaIva(false);
+    setPorcentajeIva(19);
+    setManejaLotes(false);
+    setLoteCodigo("");
+    setManejaSeries(false);
+    setSerieCodigo("");
+    setFechaCaducidad("");
+    setProveedorPrincipalTexto("");
+    setProveedorPrincipalId(null);
+    setProveedorSecundarioTexto("");
+    setProveedorSecundarioId(null);
+    setCodigoBarras("");
+    setCostoUnitario("0");
+    setPrecioVenta("0");
+    setStockMinimo("0");
+    setActivo(true);
+  };
+
   useEffect(() => {
     setIsMounted(true);
   }, []);
@@ -309,7 +385,11 @@ export default function ArticulosCatalogoPage() {
 
         setUsuarioNombre(nombreUsr.toUpperCase());
         setTipoUsuario((perfil?.tipo_usuario || "OPERADOR").toUpperCase());
-        setEmpresas(empList);
+
+        const empresasOrdenadas = [...empList].sort((a, b) =>
+          a.nombre.localeCompare(b.nombre, "es", { sensitivity: "base" })
+        );
+        setEmpresas(empresasOrdenadas);
         setSucursales(sucList);
 
         const empCookie = getCookieValue("empresa_activa");
@@ -320,10 +400,10 @@ export default function ArticulosCatalogoPage() {
             : null;
 
         const candidataEmp = empresaActivaBD || empCookie || empLocal;
-        let empInicial = empList[0] ? String(empList[0].id) : "";
+        let empInicial = empresasOrdenadas[0] ? String(empresasOrdenadas[0].id) : "";
         if (
           candidataEmp &&
-          empList.some((e) => String(e.id) === String(candidataEmp))
+          empresasOrdenadas.some((e) => String(e.id) === String(candidataEmp))
         ) {
           empInicial = String(candidataEmp);
         }
@@ -342,6 +422,18 @@ export default function ArticulosCatalogoPage() {
         const sucsDeEmp = sucList.filter((s) => String(s.empresa_id) === empInicial);
         const sucValida = sucsDeEmp.find((s) => String(s.id) === String(candidataSuc));
         const sucInicial = sucValida ? String(sucValida.id) : "";
+
+        if (empInicial && typeof window !== "undefined") {
+          const empElegida = empresasOrdenadas.find((e) => String(e.id) === empInicial);
+          localStorage.setItem("empresa_activa", empInicial);
+          localStorage.setItem("empresa_id", empInicial);
+          if (empElegida) {
+            localStorage.setItem("empresa_activa_nombre", empElegida.nombre);
+          }
+          document.cookie = `empresa_activa=${encodeURIComponent(
+            empInicial
+          )}; path=/; max-age=86400; SameSite=Lax`;
+        }
 
         setEmpresaId(empInicial);
         setSucursalId(sucInicial);
@@ -378,14 +470,26 @@ export default function ArticulosCatalogoPage() {
       }
       if (empObj) {
         localStorage.setItem("empresa_activa_nombre", empObj.nombre);
+        document.cookie = `empresa_activa_nombre=${encodeURIComponent(
+          empObj.nombre
+        )}; path=/; max-age=86400; SameSite=Lax`;
       }
       if (sucNum) {
         localStorage.setItem("sucursal_activa", String(sucNum));
+        document.cookie = `sucursal_activa=${encodeURIComponent(
+          String(sucNum)
+        )}; path=/; max-age=86400; SameSite=Lax`;
       } else {
         localStorage.removeItem("sucursal_activa");
+        localStorage.removeItem("sucursal_activa_nombre");
+        document.cookie = "sucursal_activa=; path=/; max-age=0; SameSite=Lax";
+        document.cookie = "sucursal_activa_nombre=; path=/; max-age=0; SameSite=Lax";
       }
       if (sucObj) {
         localStorage.setItem("sucursal_activa_nombre", sucObj.nombre);
+        document.cookie = `sucursal_activa_nombre=${encodeURIComponent(
+          sucObj.nombre
+        )}; path=/; max-age=86400; SameSite=Lax`;
       }
     }
 
@@ -404,6 +508,12 @@ export default function ArticulosCatalogoPage() {
   };
 
   const handleCambioEmpresa = async (val: string) => {
+    if (!val) return;
+    if (empresas.length > 0 && !empresas.some((e) => String(e.id) === String(val))) {
+      setMensaje({ tipo: "err", texto: "No tiene permisos para la empresa seleccionada." });
+      return;
+    }
+    setMensaje(null);
     setEmpresaId(val);
     setSucursalId("");
     setFilasImportadas([]);
@@ -412,6 +522,21 @@ export default function ArticulosCatalogoPage() {
   };
 
   const handleCambioSucursal = async (val: string) => {
+    if (
+      val &&
+      !sucursales.some(
+        (s) =>
+          String(s.id) === String(val) &&
+          (!empresaId || String(s.empresa_id) === String(empresaId))
+      )
+    ) {
+      setMensaje({
+        tipo: "err",
+        texto: "La sucursal seleccionada no pertenece a la empresa.",
+      });
+      return;
+    }
+    setMensaje(null);
     setSucursalId(val);
     await aplicarContexto(empresaId, val);
   };
@@ -515,196 +640,114 @@ export default function ArticulosCatalogoPage() {
     setDropdownSecundarioAbierto(false);
   };
 
-  const limpiarFormulario = () => {
-    setEditId(null);
-    setCodigoEditActual("");
-    setParametroCodigoId("");
-    setNombre("");
-    setFotoUrl("");
-    setPresentacion("UNIDAD");
-    setTipoUso("AMBOS");
-    setEstadoArticulo("DISPONIBLE");
-    setManejaIva(false);
-    setPorcentajeIva(19);
-    setManejaLotes(false);
-    setLoteCodigo("");
-    setManejaSeries(false);
-    setSerieCodigo("");
-    setFechaCaducidad("");
-    setProveedorPrincipalTexto("");
-    setProveedorPrincipalId(null);
-    setProveedorSecundarioTexto("");
-    setProveedorSecundarioId(null);
-    setCodigoBarras("");
-    setCostoUnitario("0");
-    setPrecioVenta("0");
-    setStockMinimo("0");
-    setActivo(true);
-  };
-
   const handleSeleccionarFotoArchivo = async (
-  e: React.ChangeEvent<HTMLInputElement>
-) => {
-  const file = e.target.files?.[0];
-  if (!file) return;
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
 
-  if (file.size > 2 * 1024 * 1024) {
-    setMensaje({
-      tipo: "err",
-      texto: "La foto supera los 2 MB. Seleccione una imagen más liviana.",
-    });
-    if (fotoInputRef.current) fotoInputRef.current.value = "";
-    return;
-  }
-
-  setSubiendoFoto(true);
-  setMensaje(null);
-
-  try {
-    const ext = (file.name.split(".").pop() || "jpg").toLowerCase();
-    const rutaStorage = `emp-${empresaId || "general"}/${Date.now()}-${Math.random()
-      .toString(36)
-      .slice(2, 8)}.${ext}`;
-
-    const { error: upErr } = await supabase.storage
-      .from("articulos-fotos")
-      .upload(rutaStorage, file, { upsert: true, contentType: file.type });
-
-    if (upErr) {
+    if (file.size > 2 * 1024 * 1024) {
       setMensaje({
         tipo: "err",
-        texto: `Error subiendo foto a Storage: ${upErr.message}`,
+        texto: "La foto supera los 2 MB. Seleccione una imagen más liviana.",
       });
+      if (fotoInputRef.current) fotoInputRef.current.value = "";
       return;
     }
 
-    const { data: pubData } = supabase.storage
-      .from("articulos-fotos")
-      .getPublicUrl(rutaStorage);
+    setSubiendoFoto(true);
+    setMensaje(null);
 
-    if (!pubData?.publicUrl) {
+    try {
+      const ext = (file.name.split(".").pop() || "jpg").toLowerCase();
+      const rutaStorage = `emp-${empresaId || "general"}/${Date.now()}-${Math.random()
+        .toString(36)
+        .slice(2, 8)}.${ext}`;
+
+      const { error: upErr } = await supabase.storage
+        .from("articulos-fotos")
+        .upload(rutaStorage, file, { upsert: true, contentType: file.type });
+
+      if (upErr) {
+        setMensaje({
+          tipo: "err",
+          texto: `Error subiendo foto a Storage: ${upErr.message}`,
+        });
+        return;
+      }
+
+      const { data: pubData } = supabase.storage
+        .from("articulos-fotos")
+        .getPublicUrl(rutaStorage);
+
+      if (!pubData?.publicUrl) {
+        setMensaje({
+          tipo: "err",
+          texto: "No se pudo obtener la URL pública de la foto.",
+        });
+        return;
+      }
+
+      setFotoUrl(pubData.publicUrl);
+      setMensaje({ tipo: "ok", texto: "Foto subida a Storage correctamente." });
+    } catch (err: any) {
       setMensaje({
         tipo: "err",
-        texto: "No se pudo obtener la URL pública de la foto.",
+        texto: `Fallo de red al subir la foto: ${err?.message || "NetworkError"}`,
       });
-      return;
+    } finally {
+      setSubiendoFoto(false);
+      if (fotoInputRef.current) fotoInputRef.current.value = "";
     }
-
-    setFotoUrl(pubData.publicUrl);
-    setMensaje({ tipo: "ok", texto: "Foto subida a Storage correctamente." });
-  } catch (err: any) {
-    setMensaje({
-      tipo: "err",
-      texto: `Fallo de red al subir la foto: ${err?.message || "NetworkError"}`,
-    });
-  } finally {
-    setSubiendoFoto(false);
-    if (fotoInputRef.current) fotoInputRef.current.value = "";
-  }
-};
+  };
 
   const handleImprimirEtiqueta = (params: {
-  codigo: string;
-  nombre: string;
-  barcode: string;
-  lote?: string;
-  serie?: string;
-  caducidad?: string;
-}) => {
-  if (typeof window === "undefined") return;
-  const valorBarras = (params.barcode || params.codigo || "").trim();
-  const svgBarras = generarSvgCode128(valorBarras);
-  const ventana = window.open("", "_blank", "width=440,height=320");
-  if (!ventana) return;
+    codigo: string;
+    nombre: string;
+    barcode: string;
+    lote?: string;
+    serie?: string;
+    caducidad?: string;
+  }) => {
+    if (typeof window === "undefined") return;
+    const valorBarras = (params.barcode || params.codigo || "").trim();
+    const svgBarras = generarSvgCode128(valorBarras);
+    const ventana = window.open("", "_blank", "width=440,height=320");
+    if (!ventana) return;
 
-  ventana.document.write(`
-    <html>
-      <head>
-        <title>Etiqueta ${params.codigo}</title>
-        <style>
-          body { font-family: Arial, sans-serif; padding: 14px; text-align: center; }
-          .box { border: 1px dashed #333; padding: 12px; border-radius: 8px; }
-          .title { font-size: 12px; font-weight: bold; margin-bottom: 4px; }
-          .code { font-family: monospace; font-size: 12px; color: #333; margin-bottom: 6px; }
-          .barcode-wrap { display: flex; justify-content: center; margin: 6px 0; }
-          .barcode-text { font-family: monospace; font-size: 12px; font-weight: bold; letter-spacing: 1px; margin-bottom: 6px; }
-          .meta { font-size: 10px; color: #555; }
-        </style>
-      </head>
-      <body>
-        <div class="box">
-          <div class="title">${params.nombre}</div>
-          <div class="code">Artículo: ${params.codigo}</div>
-          <div class="barcode-wrap">${svgBarras}</div>
-          <div class="barcode-text">${valorBarras}</div>
-          <div class="meta">
-            ${params.lote ? `Lote: ${params.lote} ` : ""}
-            ${params.serie ? `| Serie: ${params.serie} ` : ""}
-            ${params.caducidad ? `| Cad: ${params.caducidad}` : ""}
+    ventana.document.write(`
+      <html>
+        <head>
+          <title>Etiqueta ${params.codigo}</title>
+          <style>
+            body { font-family: Arial, sans-serif; padding: 14px; text-align: center; }
+            .box { border: 1px dashed #333; padding: 12px; border-radius: 8px; }
+            .title { font-size: 12px; font-weight: bold; margin-bottom: 4px; }
+            .code { font-family: monospace; font-size: 12px; color: #333; margin-bottom: 6px; }
+            .barcode-wrap { display: flex; justify-content: center; margin: 6px 0; }
+            .barcode-text { font-family: monospace; font-size: 12px; font-weight: bold; letter-spacing: 1px; margin-bottom: 6px; }
+            .meta { font-size: 10px; color: #555; }
+          </style>
+        </head>
+        <body>
+          <div class="box">
+            <div class="title">${params.nombre}</div>
+            <div class="code">Artículo: ${params.codigo}</div>
+            <div class="barcode-wrap">${svgBarras}</div>
+            <div class="barcode-text">${valorBarras}</div>
+            <div class="meta">
+              ${params.lote ? `Lote: ${params.lote} ` : ""}
+              ${params.serie ? `| Serie: ${params.serie} ` : ""}
+              ${params.caducidad ? `| Cad: ${params.caducidad}` : ""}
+            </div>
           </div>
-        </div>
-        <script>window.onload = function() { window.print(); window.close(); };</script>
-      </body>
-    </html>
-  `);
-  ventana.document.close();
-};
-
-function generarSvgCode128(textoRaw: string): string {
-  const texto = (textoRaw || "000000").trim();
-  const PATRONES: Record<number, string> = {
-    0: "212222", 1: "222122", 2: "222221", 3: "121223", 4: "121322", 5: "131222",
-    6: "122213", 7: "122312", 8: "132212", 9: "221213", 10: "221312", 11: "231212",
-    12: "112232", 13: "122132", 14: "122231", 15: "113222", 16: "123122", 17: "123221",
-    18: "223211", 19: "221132", 20: "221231", 21: "213212", 22: "223112", 23: "312131",
-    24: "311222", 25: "321122", 26: "321221", 27: "312212", 28: "322112", 29: "322211",
-    30: "212123", 31: "212321", 32: "232121", 33: "111323", 34: "131123", 35: "131321",
-    36: "112313", 37: "132113", 38: "132311", 39: "211313", 40: "231113", 41: "231311",
-    42: "112133", 43: "112331", 44: "132131", 45: "113123", 46: "113321", 47: "133121",
-    48: "313121", 49: "211331", 50: "231131", 51: "213113", 52: "213311", 53: "213131",
-    54: "311123", 55: "311321", 56: "331121", 57: "312113", 58: "312311", 59: "332111",
-    60: "314111", 61: "221411", 62: "431111", 63: "111224", 64: "111422", 65: "121124",
-    66: "121421", 67: "141122", 68: "141221", 69: "112214", 70: "112412", 71: "122114",
-    72: "122411", 73: "142112", 74: "142211", 75: "241211", 76: "221114", 77: "413111",
-    78: "241112", 79: "134111", 80: "111242", 81: "121142", 82: "121241", 83: "114212",
-    84: "124112", 85: "124211", 86: "411212", 87: "421112", 88: "421211", 89: "212141",
-    90: "214121", 91: "412121", 92: "111143", 93: "111341", 94: "131141",
-    104: "211214",
-    106: "2331112",
+          <script>window.onload = function() { window.print(); window.close(); };</script>
+        </body>
+      </html>
+    `);
+    ventana.document.close();
   };
 
-  const codigos: number[] = [104];
-  for (let i = 0; i < texto.length; i++) {
-    const code = texto.charCodeAt(i);
-    codigos.push(code >= 32 && code <= 126 ? code - 32 : 0);
-  }
-
-  let suma = codigos[0];
-  for (let i = 1; i < codigos.length; i++) {
-    suma += codigos[i] * i;
-  }
-  const checksum = suma % 103;
-  codigos.push(checksum);
-  codigos.push(106);
-
-  let x = 8;
-  const altura = 46;
-  const rects: string[] = [];
-
-  for (const idx of codigos) {
-    const patron = PATRONES[idx] || PATRONES[0];
-    for (let j = 0; j < patron.length; j++) {
-      const ancho = Number(patron[j]);
-      if (j % 2 === 0) {
-        rects.push(`<rect x="${x}" y="4" width="${ancho}" height="${altura}" fill="#000000" />`);
-      }
-      x += ancho;
-    }
-  }
-
-  const anchoTotal = x + 8;
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${anchoTotal}" height="${altura + 8}" viewBox="0 0 ${anchoTotal} ${altura + 8}">${rects.join("")}</svg>`;
-}
   const handleDescargarPlantillaCsv = () => {
     if (typeof window === "undefined") return;
     const encabezado =
@@ -794,7 +837,9 @@ function generarSvgCode128(textoRaw: string): string {
       setLoteCodigo(String(art.lote_codigo || ""));
       setManejaSeries(Boolean(art.maneja_series));
       setSerieCodigo(String(art.serie_codigo || ""));
-      setFechaCaducidad(art.fecha_caducidad ? String(art.fecha_caducidad).slice(0, 10) : "");
+      setFechaCaducidad(
+        art.fecha_caducidad ? String(art.fecha_caducidad).slice(0, 10) : ""
+      );
       setProveedorPrincipalId(
         art.proveedor_principal_id ? Number(art.proveedor_principal_id) : null
       );
@@ -884,22 +929,22 @@ function generarSvgCode128(textoRaw: string): string {
       empresa_id: Number(empresaId),
       sucursal_id: sucursalId ? Number(sucursalId) : null,
       parametro_codigo_id: Number(parametroCodigoId),
-      nombre,
-      foto_url: fotoUrl,
+      nombre: aMayusculaInicial(nombre.trim()),
+      foto_url: fotoUrl.trim(),
       presentacion,
       tipo_uso: tipoUso,
       estado_articulo: estadoArticulo,
       maneja_iva: manejaIva,
       porcentaje_iva: porcentajeIva,
       proveedor_principal_id: proveedorPrincipalId,
-      proveedor_principal_nombre: proveedorPrincipalTexto,
+      proveedor_principal_nombre: proveedorPrincipalTexto.trim(),
       proveedor_secundario_id: proveedorSecundarioId,
-      proveedor_secundario_nombre: proveedorSecundarioTexto,
-      codigo_barras: codigoBarras,
+      proveedor_secundario_nombre: proveedorSecundarioTexto.trim(),
+      codigo_barras: codigoBarras.trim(),
       maneja_lotes: manejaLotes,
-      lote_codigo: loteCodigo,
+      lote_codigo: loteCodigo.trim().toUpperCase(),
       maneja_series: manejaSeries,
-      serie_codigo: serieCodigo,
+      serie_codigo: serieCodigo.trim().toUpperCase(),
       fecha_caducidad: fechaCaducidad,
       costo_unitario: Number(costoUnitario || 0),
       precio_venta: Number(precioVenta || 0),
@@ -931,14 +976,6 @@ function generarSvgCode128(textoRaw: string): string {
   const sucursalesEmpresa = sucursales.filter(
     (s) => !empresaId || String(s.empresa_id) === empresaId
   );
-
-  const empresaActualNombre =
-    empresas.find((e) => String(e.id) === empresaId)?.nombre.toUpperCase() ||
-    "EMPRESA ACTIVA";
-  const sucursalActualNombre = sucursalId
-    ? sucursales.find((s) => String(s.id) === sucursalId)?.nombre.toUpperCase() ||
-      "SUCURSAL"
-    : "TODA LA EMPRESA";
 
   const codigoMostrado = editId
     ? codigoEditActual
@@ -988,16 +1025,62 @@ function generarSvgCode128(textoRaw: string): string {
         </div>
 
         <div className="flex flex-wrap xl:flex-nowrap items-center gap-2 shrink-0">
-          <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs whitespace-nowrap">
-            <span className="inline-flex items-center gap-1.5 font-bold text-indigo-600 dark:text-indigo-400">
-              <Building2 className="w-3.5 h-3.5 shrink-0" />
-              {empresaActualNombre}
-            </span>
+          <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs">
+            <div className="flex items-center gap-1.5">
+              <Building2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <select
+                aria-label="Empresa activa"
+                value={empresaId}
+                disabled={empresas.length <= 1}
+                onChange={(e) => handleCambioEmpresa(e.target.value)}
+                className="bg-transparent font-bold text-indigo-600 dark:text-indigo-400 focus:outline-none cursor-pointer disabled:cursor-default max-w-[180px] truncate"
+              >
+                {empresas.length === 0 ? (
+                  <option value="" className="dark:bg-zinc-900">
+                    Sin empresas
+                  </option>
+                ) : (
+                  empresas.map((emp) => (
+                    <option
+                      key={emp.id}
+                      value={emp.id}
+                      className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                    >
+                      {emp.nombre}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+
             <span className="text-zinc-300 dark:text-zinc-600">|</span>
-            <span className="inline-flex items-center gap-1.5 font-medium text-zinc-600 dark:text-zinc-300">
+
+            <div className="flex items-center gap-1.5">
               <MapPin className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-              {sucursalActualNombre}
-            </span>
+              <select
+                aria-label="Sucursal activa"
+                value={sucursalId}
+                disabled={!empresaId}
+                onChange={(e) => handleCambioSucursal(e.target.value)}
+                className="bg-transparent font-semibold text-zinc-700 dark:text-zinc-200 focus:outline-none cursor-pointer disabled:opacity-60 max-w-[180px] truncate"
+              >
+                <option
+                  value=""
+                  className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                >
+                  Todas / General
+                </option>
+                {sucursalesEmpresa.map((suc) => (
+                  <option
+                    key={suc.id}
+                    value={suc.id}
+                    className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                  >
+                    {suc.nombre}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs whitespace-nowrap">
@@ -1012,45 +1095,14 @@ function generarSvgCode128(textoRaw: string): string {
         </div>
       </div>
 
-      {/* PANEL LLAMATIVO DE EMPRESA, SUCURSALES, LECTOR Y EXCEL */}
+      {/* PANEL DE LECTOR Y CARGA EXCEL */}
       <div className="bg-gradient-to-r from-indigo-50 via-blue-50/80 to-white dark:from-indigo-950/50 dark:via-blue-950/30 dark:to-zinc-900 border border-indigo-200 dark:border-indigo-800/70 p-4 rounded-2xl shadow-sm space-y-3">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
-          <div className="lg:col-span-4 bg-white dark:bg-zinc-900 px-3 py-2.5 rounded-xl border-2 border-indigo-200 dark:border-indigo-700 shadow-xs flex items-center gap-2.5">
-            <Building2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-            <select
-              aria-label="Empresa"
-              value={empresaId}
-              onChange={(e) => handleCambioEmpresa(e.target.value)}
-              className="w-full bg-transparent text-sm font-extrabold text-zinc-900 dark:text-zinc-100 focus:outline-none cursor-pointer"
-            >
-              {empresas.map((emp) => (
-                <option key={emp.id} value={emp.id} className="dark:bg-zinc-900">
-                  {emp.nombre}
-                </option>
-              ))}
-            </select>
-          </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-bold text-indigo-900 dark:text-indigo-200">
+            Herramientas de captura masiva y código de barras
+          </span>
 
-          <div className="lg:col-span-4 bg-white dark:bg-zinc-900 px-3 py-2.5 rounded-xl border-2 border-blue-200 dark:border-blue-700 shadow-xs flex items-center gap-2.5">
-            <MapPin className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-            <select
-              aria-label="Sucursal"
-              value={sucursalId}
-              onChange={(e) => handleCambioSucursal(e.target.value)}
-              className="w-full bg-transparent text-sm font-bold text-zinc-900 dark:text-zinc-100 focus:outline-none cursor-pointer"
-            >
-              <option value="" className="dark:bg-zinc-900">
-                Todas las sucursales (Toda la empresa)
-              </option>
-              {sucursalesEmpresa.map((suc) => (
-                <option key={suc.id} value={suc.id} className="dark:bg-zinc-900">
-                  {suc.nombre}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="lg:col-span-4 flex flex-wrap items-center justify-end gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => {
@@ -1085,7 +1137,7 @@ function generarSvgCode128(textoRaw: string): string {
             />
             <button
               type="button"
-              disabled={importando}
+              disabled={importando || !empresaId}
               onClick={() => archivoInputRef.current?.click()}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition disabled:opacity-50 cursor-pointer"
             >
@@ -1139,7 +1191,7 @@ function generarSvgCode128(textoRaw: string): string {
 
           <button
             type="submit"
-            disabled={guardando || subiendoFoto}
+            disabled={guardando || subiendoFoto || !empresaId}
             className="inline-flex items-center justify-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-xl text-xs font-bold transition shadow-sm disabled:opacity-50 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
@@ -1207,7 +1259,8 @@ function generarSvgCode128(textoRaw: string): string {
               </option>
               {codigosFiltrados.map((p) => (
                 <option key={p.id} value={p.id} className="dark:bg-zinc-900">
-                  {p.clase_codigo}-{p.codigo_tipo} — {p.nombre_codigo} ({p.proximo_codigo_generado})
+                  {p.clase_codigo}-{p.codigo_tipo} — {p.nombre_codigo} (
+                  {p.proximo_codigo_generado})
                 </option>
               ))}
             </select>

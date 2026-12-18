@@ -310,7 +310,11 @@ export default function OrdenesPedidosPage() {
         setUsuarioAreaId(areaUsr);
         setUsuarioNombre(nombreUsr.toUpperCase());
         setTipoUsuario((perfil?.tipo_usuario || "OPERADOR").toUpperCase());
-        setEmpresas(empList);
+
+        const empresasOrdenadas = [...empList].sort((a, b) =>
+          a.nombre.localeCompare(b.nombre, "es", { sensitivity: "base" })
+        );
+        setEmpresas(empresasOrdenadas);
         setSucursales(sucList);
 
         const empCookie = getCookieValue("empresa_activa");
@@ -321,10 +325,10 @@ export default function OrdenesPedidosPage() {
             : null;
 
         const candidataEmp = empresaActivaBD || empCookie || empLocal;
-        let empInicial = empList[0] ? String(empList[0].id) : "";
+        let empInicial = empresasOrdenadas[0] ? String(empresasOrdenadas[0].id) : "";
         if (
           candidataEmp &&
-          empList.some((e) => String(e.id) === String(candidataEmp))
+          empresasOrdenadas.some((e) => String(e.id) === String(candidataEmp))
         ) {
           empInicial = String(candidataEmp);
         }
@@ -343,6 +347,18 @@ export default function OrdenesPedidosPage() {
         const sucsDeEmp = sucList.filter((s) => String(s.empresa_id) === empInicial);
         const sucValida = sucsDeEmp.find((s) => String(s.id) === String(candidataSuc));
         const sucInicial = sucValida ? String(sucValida.id) : "";
+
+        if (empInicial && typeof window !== "undefined") {
+          const empElegida = empresasOrdenadas.find((e) => String(e.id) === empInicial);
+          localStorage.setItem("empresa_activa", empInicial);
+          localStorage.setItem("empresa_id", empInicial);
+          if (empElegida) {
+            localStorage.setItem("empresa_activa_nombre", empElegida.nombre);
+          }
+          document.cookie = `empresa_activa=${encodeURIComponent(
+            empInicial
+          )}; path=/; max-age=86400; SameSite=Lax`;
+        }
 
         setEmpresaId(empInicial);
         setSucursalId(sucInicial);
@@ -393,14 +409,26 @@ export default function OrdenesPedidosPage() {
       }
       if (empObj) {
         localStorage.setItem("empresa_activa_nombre", empObj.nombre);
+        document.cookie = `empresa_activa_nombre=${encodeURIComponent(
+          empObj.nombre
+        )}; path=/; max-age=86400; SameSite=Lax`;
       }
       if (sucNum) {
         localStorage.setItem("sucursal_activa", String(sucNum));
+        document.cookie = `sucursal_activa=${encodeURIComponent(
+          String(sucNum)
+        )}; path=/; max-age=86400; SameSite=Lax`;
       } else {
         localStorage.removeItem("sucursal_activa");
+        localStorage.removeItem("sucursal_activa_nombre");
+        document.cookie = "sucursal_activa=; path=/; max-age=0; SameSite=Lax";
+        document.cookie = "sucursal_activa_nombre=; path=/; max-age=0; SameSite=Lax";
       }
       if (sucObj) {
         localStorage.setItem("sucursal_activa_nombre", sucObj.nombre);
+        document.cookie = `sucursal_activa_nombre=${encodeURIComponent(
+          sucObj.nombre
+        )}; path=/; max-age=86400; SameSite=Lax`;
       }
     }
 
@@ -419,6 +447,12 @@ export default function OrdenesPedidosPage() {
   };
 
   const handleCambioEmpresa = async (val: string) => {
+    if (!val) return;
+    if (empresas.length > 0 && !empresas.some((e) => String(e.id) === String(val))) {
+      setMensaje({ tipo: "err", texto: "No tiene permisos para la empresa seleccionada." });
+      return;
+    }
+    setMensaje(null);
     setEmpresaId(val);
     setSucursalId("");
     iniciarNuevoPrePedido(tipoPedido);
@@ -426,6 +460,21 @@ export default function OrdenesPedidosPage() {
   };
 
   const handleCambioSucursal = async (val: string) => {
+    if (
+      val &&
+      !sucursales.some(
+        (s) =>
+          String(s.id) === String(val) &&
+          (!empresaId || String(s.empresa_id) === String(empresaId))
+      )
+    ) {
+      setMensaje({
+        tipo: "err",
+        texto: "La sucursal seleccionada no pertenece a la empresa.",
+      });
+      return;
+    }
+    setMensaje(null);
     setSucursalId(val);
     await aplicarContexto(empresaId, val);
   };
@@ -1014,37 +1063,37 @@ export default function OrdenesPedidosPage() {
       }
 
       if (ocPedidoIds.length > 0) {
-  await sb
-    .from("ordenes_pedido")
-    .update({
-      estado: "OC_ELABORADA",
-      orden_compra_id: Number(ocCab.id),
-      updated_at: new Date().toISOString(),
-    })
-    .in("id", ocPedidoIds);
-}
+        await sb
+          .from("ordenes_pedido")
+          .update({
+            estado: "OC_ELABORADA",
+            orden_compra_id: Number(ocCab.id),
+            updated_at: new Date().toISOString(),
+          })
+          .in("id", ocPedidoIds);
+      }
 
-// Marcar pedido interno origen si venía convertido en observaciones
-const internosReferenciados: string[] = [];
-for (const c of ocConsecutivosOrigen) {
-  const pedOrig = ordenesRecientes.find((o) => o.consecutivo === c);
-  const match = String(pedOrig?.observaciones || "").match(
-    /Base pedido interno:\s*([A-Z0-9-]+)/i
-  );
-  if (match?.[1]) internosReferenciados.push(match[1].trim());
-}
-if (internosReferenciados.length > 0) {
-  await sb
-    .from("ordenes_pedido")
-    .update({
-      estado: "OC_ELABORADA",
-      orden_compra_id: Number(ocCab.id),
-      updated_at: new Date().toISOString(),
-    })
-    .eq("empresa_id", Number(empresaId))
-    .eq("tipo_pedido", "INTERNO")
-    .in("consecutivo", internosReferenciados);
-}
+      // Marcar pedido interno origen si venía convertido en observaciones
+      const internosReferenciados: string[] = [];
+      for (const c of ocConsecutivosOrigen) {
+        const pedOrig = ordenesRecientes.find((o) => o.consecutivo === c);
+        const match = String(pedOrig?.observaciones || "").match(
+          /Base pedido interno:\s*([A-Z0-9-]+)/i
+        );
+        if (match?.[1]) internosReferenciados.push(match[1].trim());
+      }
+      if (internosReferenciados.length > 0) {
+        await sb
+          .from("ordenes_pedido")
+          .update({
+            estado: "OC_ELABORADA",
+            orden_compra_id: Number(ocCab.id),
+            updated_at: new Date().toISOString(),
+          })
+          .eq("empresa_id", Number(empresaId))
+          .eq("tipo_pedido", "INTERNO")
+          .in("consecutivo", internosReferenciados);
+      }
 
       await refrescarEmpresa(Number(empresaId), usuarioAreaId);
       setModalOcAbierto(false);
@@ -1096,6 +1145,10 @@ if (internosReferenciados.length > 0) {
       setMensaje({ tipo: "err", texto: "Seleccione una empresa." });
       return;
     }
+    if (!fechaPedido) {
+      setMensaje({ tipo: "err", texto: "Ingrese la fecha del pedido." });
+      return;
+    }
     if (esInterno && !areaSeleccionadaObj) {
       setMensaje({
         tipo: "err",
@@ -1136,11 +1189,11 @@ if (internosReferenciados.length > 0) {
       fecha_pedido: fechaPedido,
       fecha_requerida: fechaRequerida,
       proveedor_id: proveedorId,
-      proveedor_nombre: proveedorTexto,
+      proveedor_nombre: proveedorTexto.trim(),
       area_id: esInterno && areaSeleccionadaObj ? areaSeleccionadaObj.id : null,
       area_solicitante: esInterno && areaSeleccionadaObj ? areaSeleccionadaObj.nombre : "",
       prioridad,
-      observaciones,
+      observaciones: observaciones.trim(),
       usuario_id: uid,
       lineas: lineas.map((l) => ({
         articulo_id: l.articulo_id,
@@ -1185,26 +1238,18 @@ if (internosReferenciados.length > 0) {
   };
 
   const ordenesFiltradasPestana = useMemo(() => {
-  const sinOc = ordenesRecientes.filter(
-    (o) => o.estado !== "OC_ELABORADA" && !o.orden_compra_id
-  );
-  if (tipoPedido === "INTERNO") {
-    return sinOc.filter((o) => o.tipo_pedido === "INTERNO");
-  }
-  return sinOc.filter(
-    (o) =>
-      o.tipo_pedido === "EXTERNO" ||
-      (o.tipo_pedido === "INTERNO" && o.estado === "APROBADO")
-  );
-}, [ordenesRecientes, tipoPedido]);
-
-  const empresaActualNombre =
-    empresas.find((e) => String(e.id) === empresaId)?.nombre.toUpperCase() ||
-    "EMPRESA ACTIVA";
-  const sucursalActualNombre = sucursalId
-    ? sucursales.find((s) => String(s.id) === sucursalId)?.nombre.toUpperCase() ||
-      "SUCURSAL"
-    : "TODA LA EMPRESA";
+    const sinOc = ordenesRecientes.filter(
+      (o) => o.estado !== "OC_ELABORADA" && !o.orden_compra_id
+    );
+    if (tipoPedido === "INTERNO") {
+      return sinOc.filter((o) => o.tipo_pedido === "INTERNO");
+    }
+    return sinOc.filter(
+      (o) =>
+        o.tipo_pedido === "EXTERNO" ||
+        (o.tipo_pedido === "INTERNO" && o.estado === "APROBADO")
+    );
+  }, [ordenesRecientes, tipoPedido]);
 
   if (!isMounted || cargando) {
     return (
@@ -1250,16 +1295,62 @@ if (internosReferenciados.length > 0) {
         </div>
 
         <div className="flex flex-wrap xl:flex-nowrap items-center gap-2 shrink-0">
-          <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs whitespace-nowrap">
-            <span className="inline-flex items-center gap-1.5 font-bold text-indigo-600 dark:text-indigo-400">
-              <Building2 className="w-3.5 h-3.5 shrink-0" />
-              {empresaActualNombre}
-            </span>
+          <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs">
+            <div className="flex items-center gap-1.5">
+              <Building2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <select
+                aria-label="Empresa activa"
+                value={empresaId}
+                disabled={empresas.length <= 1}
+                onChange={(e) => handleCambioEmpresa(e.target.value)}
+                className="bg-transparent font-bold text-indigo-600 dark:text-indigo-400 focus:outline-none cursor-pointer disabled:cursor-default max-w-[180px] truncate"
+              >
+                {empresas.length === 0 ? (
+                  <option value="" className="dark:bg-zinc-900">
+                    Sin empresas
+                  </option>
+                ) : (
+                  empresas.map((emp) => (
+                    <option
+                      key={emp.id}
+                      value={emp.id}
+                      className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                    >
+                      {emp.nombre}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+
             <span className="text-zinc-300 dark:text-zinc-600">|</span>
-            <span className="inline-flex items-center gap-1.5 font-medium text-zinc-600 dark:text-zinc-300">
+
+            <div className="flex items-center gap-1.5">
               <MapPin className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-              {sucursalActualNombre}
-            </span>
+              <select
+                aria-label="Sucursal activa"
+                value={sucursalId}
+                disabled={!empresaId}
+                onChange={(e) => handleCambioSucursal(e.target.value)}
+                className="bg-transparent font-medium text-zinc-600 dark:text-zinc-300 focus:outline-none cursor-pointer disabled:opacity-60 max-w-[180px] truncate"
+              >
+                <option
+                  value=""
+                  className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                >
+                  Todas las sucursales
+                </option>
+                {sucursalesEmpresa.map((suc) => (
+                  <option
+                    key={suc.id}
+                    value={suc.id}
+                    className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                  >
+                    {suc.nombre}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs whitespace-nowrap">
@@ -1274,81 +1365,46 @@ if (internosReferenciados.length > 0) {
         </div>
       </div>
 
-      {/* BARRA COMPACTA: EMPRESA, SUCURSAL Y PESTAÑAS */}
-      <div className="bg-gradient-to-r from-indigo-50 via-blue-50/80 to-white dark:from-indigo-950/50 dark:via-blue-950/30 dark:to-zinc-900 border border-indigo-200 dark:border-indigo-800/70 px-4 py-2.5 rounded-2xl shadow-sm">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-center">
-          <div className="lg:col-span-4 bg-white dark:bg-zinc-900 px-2.5 py-1.5 rounded-xl border border-indigo-200 dark:border-indigo-700 flex items-center gap-2">
-            <Building2 className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-            <select
-              aria-label="Empresa"
-              value={empresaId}
-              onChange={(e) => handleCambioEmpresa(e.target.value)}
-              className="w-full bg-transparent text-xs font-extrabold text-zinc-900 dark:text-zinc-100 focus:outline-none cursor-pointer"
-            >
-              {empresas.map((emp) => (
-                <option key={emp.id} value={emp.id} className="dark:bg-zinc-900">
-                  {emp.nombre}
-                </option>
-              ))}
-            </select>
-          </div>
+      {/* PESTAÑAS DE TIPO DE PEDIDO */}
+      <div className="bg-gradient-to-r from-indigo-50 via-blue-50/80 to-white dark:from-indigo-950/50 dark:via-blue-950/30 dark:to-zinc-900 border border-indigo-200 dark:border-indigo-800/70 px-4 py-2.5 rounded-2xl shadow-sm flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-bold text-indigo-900 dark:text-indigo-200">
+          Modalidad de solicitud de pedido
+        </span>
 
-          <div className="lg:col-span-4 bg-white dark:bg-zinc-900 px-2.5 py-1.5 rounded-xl border border-blue-200 dark:border-blue-700 flex items-center gap-2">
-            <MapPin className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-            <select
-              aria-label="Sucursal"
-              value={sucursalId}
-              onChange={(e) => handleCambioSucursal(e.target.value)}
-              className="w-full bg-transparent text-xs font-bold text-zinc-900 dark:text-zinc-100 focus:outline-none cursor-pointer"
-            >
-              <option value="" className="dark:bg-zinc-900">
-                Todas las sucursales
-              </option>
-              {sucursalesEmpresa.map((suc) => (
-                <option key={suc.id} value={suc.id} className="dark:bg-zinc-900">
-                  {suc.nombre}
-                </option>
-              ))}
-            </select>
-          </div>
+        <div className="inline-flex rounded-xl bg-white dark:bg-zinc-900 p-1 border border-zinc-200 dark:border-zinc-700 shadow-2xs">
+          <button
+            type="button"
+            onClick={() => {
+              setTipoPedido("INTERNO");
+              iniciarNuevoPrePedido("INTERNO");
+              setMensaje(null);
+            }}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+              tipoPedido === "INTERNO"
+                ? "bg-blue-600 text-white shadow-2xs"
+                : "text-zinc-600 dark:text-zinc-300 hover:text-zinc-900"
+            }`}
+          >
+            <Building className="w-3.5 h-3.5" />
+            Pedido Interno
+          </button>
 
-          <div className="lg:col-span-4 flex justify-start lg:justify-end">
-            <div className="inline-flex rounded-xl bg-white dark:bg-zinc-900 p-1 border border-zinc-200 dark:border-zinc-700 shadow-2xs">
-              <button
-                type="button"
-                onClick={() => {
-                  setTipoPedido("INTERNO");
-                  iniciarNuevoPrePedido("INTERNO");
-                  setMensaje(null);
-                }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-                  tipoPedido === "INTERNO"
-                    ? "bg-blue-600 text-white shadow-2xs"
-                    : "text-zinc-600 dark:text-zinc-300 hover:text-zinc-900"
-                }`}
-              >
-                <Building className="w-3.5 h-3.5" />
-                Pedido Interno
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setTipoPedido("EXTERNO");
-                  iniciarNuevoPrePedido("EXTERNO");
-                  setMensaje(null);
-                }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-                  tipoPedido === "EXTERNO"
-                    ? "bg-indigo-600 text-white shadow-2xs"
-                    : "text-zinc-600 dark:text-zinc-300 hover:text-zinc-900"
-                }`}
-              >
-                <Truck className="w-3.5 h-3.5" />
-                Pedido Externo
-              </button>
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setTipoPedido("EXTERNO");
+              iniciarNuevoPrePedido("EXTERNO");
+              setMensaje(null);
+            }}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+              tipoPedido === "EXTERNO"
+                ? "bg-indigo-600 text-white shadow-2xs"
+                : "text-zinc-600 dark:text-zinc-300 hover:text-zinc-900"
+            }`}
+          >
+            <Truck className="w-3.5 h-3.5" />
+            Pedido Externo
+          </button>
         </div>
       </div>
 

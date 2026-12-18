@@ -123,6 +123,14 @@ export default function BodegasPage() {
     }
   }, []);
 
+  const limpiarFormulario = () => {
+    setEditId(null);
+    setEditEstadoActual("Activa");
+    setCodigo("");
+    setNombre("");
+    setTipoBodega("GENERAL");
+  };
+
   useEffect(() => {
     setIsMounted(true);
   }, []);
@@ -159,7 +167,11 @@ export default function BodegasPage() {
 
         setUsuarioNombre(nombreUsr.toUpperCase());
         setTipoUsuario((perfil?.tipo_usuario || "OPERADOR").toUpperCase());
-        setEmpresas(empList);
+
+        const empresasOrdenadas = [...empList].sort((a, b) =>
+          a.nombre.localeCompare(b.nombre, "es", { sensitivity: "base" })
+        );
+        setEmpresas(empresasOrdenadas);
         setSucursales(sucList);
 
         const empCookie = getCookieValue("empresa_activa");
@@ -170,11 +182,11 @@ export default function BodegasPage() {
             : null;
 
         const candidataEmp = empresaActivaBD || empCookie || empLocal;
-        let empInicial = empList[0] ? String(empList[0].id) : "";
+        let empInicial = empresasOrdenadas[0] ? String(empresasOrdenadas[0].id) : "";
 
         if (
           candidataEmp &&
-          empList.some((e) => String(e.id) === String(candidataEmp))
+          empresasOrdenadas.some((e) => String(e.id) === String(candidataEmp))
         ) {
           empInicial = String(candidataEmp);
         }
@@ -192,14 +204,10 @@ export default function BodegasPage() {
 
         const sucsDeEmp = sucList.filter((s) => String(s.empresa_id) === empInicial);
         const sucValida = sucsDeEmp.find((s) => String(s.id) === String(candidataSuc));
-        const sucInicial = sucValida
-          ? String(sucValida.id)
-          : sucsDeEmp[0]
-            ? String(sucsDeEmp[0].id)
-            : "";
+        const sucInicial = sucValida ? String(sucValida.id) : "";
 
         if (empInicial && typeof window !== "undefined") {
-          const empElegida = empList.find((e) => String(e.id) === empInicial);
+          const empElegida = empresasOrdenadas.find((e) => String(e.id) === empInicial);
           localStorage.setItem("empresa_activa", empInicial);
           localStorage.setItem("empresa_id", empInicial);
           if (empElegida) {
@@ -261,6 +269,11 @@ export default function BodegasPage() {
         document.cookie = `sucursal_activa=${encodeURIComponent(
           String(sucNum)
         )}; path=/; max-age=86400; SameSite=Lax`;
+      } else {
+        localStorage.removeItem("sucursal_activa");
+        localStorage.removeItem("sucursal_activa_nombre");
+        document.cookie = "sucursal_activa=; path=/; max-age=0; SameSite=Lax";
+        document.cookie = "sucursal_activa_nombre=; path=/; max-age=0; SameSite=Lax";
       }
       if (sucObj) {
         localStorage.setItem("sucursal_activa_nombre", sucObj.nombre);
@@ -285,26 +298,32 @@ export default function BodegasPage() {
   };
 
   const handleCambioEmpresa = async (val: string) => {
+    if (!val) return;
+    if (empresas.length > 0 && !empresas.some((e) => String(e.id) === String(val))) {
+      setMensaje({ tipo: "err", texto: "No tiene permisos para la empresa seleccionada." });
+      return;
+    }
+    setMensaje(null);
     setEmpresaId(val);
-    const sucs = sucursales.filter((s) => String(s.empresa_id) === val);
-    const primeraSuc = sucs[0] ? String(sucs[0].id) : "";
-    setSucursalId(primeraSuc);
+    setSucursalId("");
     limpiarFormulario();
-    await aplicarContextoEnStorageYPerfil(val, primeraSuc);
+    await aplicarContextoEnStorageYPerfil(val, "");
   };
 
   const handleCambioSucursal = async (val: string) => {
+    if (
+      val &&
+      !sucursales.some(
+        (s) => String(s.id) === String(val) && (!empresaId || String(s.empresa_id) === String(empresaId))
+      )
+    ) {
+      setMensaje({ tipo: "err", texto: "La sucursal seleccionada no pertenece a la empresa." });
+      return;
+    }
+    setMensaje(null);
     setSucursalId(val);
     limpiarFormulario();
     await aplicarContextoEnStorageYPerfil(empresaId, val);
-  };
-
-  const limpiarFormulario = () => {
-    setEditId(null);
-    setEditEstadoActual("Activa");
-    setCodigo("");
-    setNombre("");
-    setTipoBodega("GENERAL");
   };
 
   const handleEditar = (b: BodegaRegistro) => {
@@ -351,6 +370,16 @@ export default function BodegasPage() {
       return;
     }
 
+    if (!codigo.trim()) {
+      setMensaje({ tipo: "err", texto: "Ingrese el código de la bodega." });
+      return;
+    }
+
+    if (!nombre.trim()) {
+      setMensaje({ tipo: "err", texto: "Ingrese el nombre de la bodega." });
+      return;
+    }
+
     const uid = usuarioId || (await resolverUsuarioId()) || "";
     setGuardando(true);
     const estadoFinal = editId ? editEstadoActual : "Activa";
@@ -359,8 +388,8 @@ export default function BodegasPage() {
       id: editId,
       empresa_id: Number(empresaId),
       sucursal_id: sucursalId ? Number(sucursalId) : null,
-      codigo,
-      nombre,
+      codigo: codigo.trim().toUpperCase(),
+      nombre: nombre.trim(),
       tipo_bodega: tipoBodega,
       estado: estadoFinal,
       usuario_id: uid,
@@ -387,13 +416,6 @@ export default function BodegasPage() {
   const sucursalesFiltradas = sucursales.filter(
     (s) => !empresaId || String(s.empresa_id) === empresaId
   );
-
-  const empresaActualNombre =
-    empresas.find((e) => String(e.id) === empresaId)?.nombre.toUpperCase() ||
-    "EMPRESA ACTIVA";
-  const sucursalActualNombre =
-    sucursales.find((s) => String(s.id) === sucursalId)?.nombre.toUpperCase() ||
-    "SUCURSAL ACTIVA";
 
   if (!isMounted || cargando) {
     return (
@@ -439,16 +461,62 @@ export default function BodegasPage() {
         </div>
 
         <div className="flex flex-wrap xl:flex-nowrap items-center gap-2 shrink-0">
-          <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs whitespace-nowrap">
-            <span className="inline-flex items-center gap-1.5 font-bold text-indigo-600 dark:text-indigo-400">
-              <Building2 className="w-3.5 h-3.5 shrink-0" />
-              {empresaActualNombre}
-            </span>
+          <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs">
+            <div className="flex items-center gap-1.5">
+              <Building2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <select
+                aria-label="Empresa activa"
+                value={empresaId}
+                disabled={empresas.length <= 1}
+                onChange={(e) => handleCambioEmpresa(e.target.value)}
+                className="bg-transparent font-bold text-indigo-600 dark:text-indigo-400 focus:outline-none cursor-pointer disabled:cursor-default max-w-[180px] truncate"
+              >
+                {empresas.length === 0 ? (
+                  <option value="" className="dark:bg-zinc-900">
+                    Sin empresas
+                  </option>
+                ) : (
+                  empresas.map((emp) => (
+                    <option
+                      key={emp.id}
+                      value={emp.id}
+                      className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                    >
+                      {emp.nombre}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+
             <span className="text-zinc-300 dark:text-zinc-600">|</span>
-            <span className="inline-flex items-center gap-1.5 font-medium text-zinc-600 dark:text-zinc-300">
+
+            <div className="flex items-center gap-1.5">
               <MapPin className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-              {sucursalActualNombre}
-            </span>
+              <select
+                aria-label="Sucursal activa"
+                value={sucursalId}
+                disabled={!empresaId}
+                onChange={(e) => handleCambioSucursal(e.target.value)}
+                className="bg-transparent font-semibold text-zinc-700 dark:text-zinc-200 focus:outline-none cursor-pointer disabled:opacity-60 max-w-[180px] truncate"
+              >
+                <option
+                  value=""
+                  className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                >
+                  Todas / General
+                </option>
+                {sucursalesFiltradas.map((suc) => (
+                  <option
+                    key={suc.id}
+                    value={suc.id}
+                    className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                  >
+                    {suc.nombre}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           <div className="flex items-center gap-2 bg-zinc-50 dark:bg-zinc-800/70 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs whitespace-nowrap">
@@ -462,7 +530,7 @@ export default function BodegasPage() {
           </div>
         </div>
       </div>
-      
+
       {/* FORMULARIO DE BODEGA EN UNA SOLA FILA */}
       <form
         onSubmit={handleSubmit}
@@ -501,44 +569,7 @@ export default function BodegasPage() {
         )}
 
         <div className="flex flex-col lg:flex-row items-stretch lg:items-end gap-3">
-          <div className="lg:w-44 min-w-0">
-            <label className="block text-xs font-semibold text-zinc-500 mb-1">
-              Empresa *
-            </label>
-            <select
-              value={empresaId}
-              onChange={(e) => handleCambioEmpresa(e.target.value)}
-              className="w-full px-3 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-transparent text-sm focus:outline-none focus:border-blue-600"
-            >
-              {empresas.map((emp) => (
-                <option key={emp.id} value={emp.id} className="dark:bg-zinc-900">
-                  {emp.nombre}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="lg:w-40 min-w-0">
-            <label className="block text-xs font-semibold text-zinc-500 mb-1">
-              Sucursal
-            </label>
-            <select
-              value={sucursalId}
-              onChange={(e) => handleCambioSucursal(e.target.value)}
-              className="w-full px-3 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-transparent text-sm focus:outline-none focus:border-blue-600"
-            >
-              <option value="" className="dark:bg-zinc-900">
-                General
-              </option>
-              {sucursalesFiltradas.map((suc) => (
-                <option key={suc.id} value={suc.id} className="dark:bg-zinc-900">
-                  {suc.nombre}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="lg:w-28 shrink-0">
+          <div className="lg:w-32 shrink-0">
             <label className="block text-xs font-semibold text-zinc-500 mb-1">
               Código *
             </label>
@@ -565,7 +596,7 @@ export default function BodegasPage() {
             />
           </div>
 
-          <div className="lg:w-36 shrink-0">
+          <div className="lg:w-40 shrink-0">
             <label className="block text-xs font-semibold text-zinc-500 mb-1">
               Tipo de Bodega
             </label>
@@ -592,7 +623,7 @@ export default function BodegasPage() {
           <div className="shrink-0">
             <button
               type="submit"
-              disabled={guardando}
+              disabled={guardando || !empresaId}
               className="w-full lg:w-auto inline-flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2.5 rounded-xl text-xs font-semibold transition shadow-sm disabled:opacity-50 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
